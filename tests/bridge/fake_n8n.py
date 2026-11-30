@@ -13,6 +13,7 @@ import copy
 import datetime
 import json
 import pathlib
+import re
 import time
 
 from aiohttp import web
@@ -132,6 +133,31 @@ def oc_seed(scene="default"):
     return ses
 
 
+# Get this fixed (0.4.0, docs/BRIDGE.md §15): a made-up agent whose runs fail, its failure records and its ticket
+FIX_WF = "wfExample0000009"
+FIX_AGENT = {"id": "n8n:" + FIX_WF, "workflowId": FIX_WF, "name": "Quiz Night: trivia", "kind": "n8n workflow",
+             "role": "home", "state": "error", "active": True, "chat": False, "rerun": False,
+             "trigger": "plugin", "startedBy": "Quiz Booth", "last_status": "error", "task": None}
+FIX_TICKET = 14  # dev runs also load tickets-engineer.json (#11, #12)
+FIX_NODE = "Write questions"
+FIX_PING = 90  # inbox row id of the failure ping
+FIX_SLUG = "0a1b2c3d_bridge"  # a made-up add-on slug
+FIX_ERROR = "Bad job: TypeError: Cannot read properties of undefined (reading 'title') [line 14]"
+FIX_KEY = "n8n:" + FIX_WF + "|Bad job: TypeError: Cannot read properties of undefined (reading 'title') [line #]"
+FIX_BRIEF = ("Quiz Night's trivia job sends a round without a title since the Quiz Booth plugin update. In the "
+             "plugin, give every round a title (or skip empty rounds) before it calls the webhook. Then start one "
+             "round and check that the run in n8n succeeds.")
+
+
+def fix_run(rid, ago_s, status="error"):
+    run = {"id": rid, "workflowId": FIX_WF, "status": status, "mode": "webhook", "startedAt": iso(ago_s),
+           "stoppedAt": iso(ago_s - 2.4), "lastNode": FIX_NODE if status == "error" else "Send round",
+           "summary": None if status == "error" else "Round 4: 10 questions about films of the 1990s.",
+           "tools": [], "output": None if status == "error" else '{"questions": 10}',
+           "error": FIX_ERROR if status == "error" else None}
+    return run
+
+
 def load(name):
     return json.loads((FIX / name).read_text())
 
@@ -180,6 +206,9 @@ class FakeN8n:
                                           "chat": True, "rerun": False, "state": "ok", "task": None})
         self.status["agents"].extend(copy.deepcopy(SANDBOX_COPIES))
         self.oc_sync()
+        self.failures = {}  # run id -> bridge/failure record (n8n's shape); a run without one answers 400
+        self.runs_by_wf = {}  # workflowId -> bridge/runs list (others get self.runs)
+        self.next_ticket = None  # the id the next new ticket gets (None: max + 1)
         self.precheck = {"playing": 0, "sessions": 0, "titles": [], "evening": False, "busy": False, "undo": True,
                          "undo_note": "Old trailers are kept for 7 days"}
 
@@ -187,7 +216,71 @@ class FakeN8n:
         app = web.Application()
         app.router.add_route("*", "/webhook/{path:.*}", self.handle)
         app.router.add_get("/fake/opencode/scene", self._oc_scene)  # dev runs: switch the screenshot scene
+        app.router.add_get("/fake/fix/scene", self._fix_scene)
         return app
+
+    async def _fix_scene(self, request):
+        self.fix_scene(request.query.get("name") or "failed")
+        return web.json_response({"ok": True})
+
+    # ---- Get this fixed -------------------------------------------------------------------------------------------
+    def fix_scene(self, name="failed"):
+        """failed: Quiz Night's run 305 just failed, no ticket. repeat: runs 305/311/312 failed with the same error,
+        ticket #14 is open for it. needs: the same, and the Engineer handed #14 back (needs_isaac, owner + brief)."""
+        self.status["agents"] = [a for a in self.status["agents"] if a.get("workflowId") != FIX_WF]
+        self.status["agents"].append(copy.deepcopy(FIX_AGENT))
+        self.tickets = [t for t in self.tickets if t.get("id") != FIX_TICKET]
+        self.failures = {}
+        if name == "failed":
+            runs = [fix_run("305", 4 * MIN), fix_run("301", 3 * 3600, "success"), fix_run("297", 26 * 3600, "success")]
+            fails = runs[:1]
+        else:
+            runs = [fix_run("312", 8 * MIN), fix_run("311", 40 * MIN), fix_run("305", 3 * 3600),
+                    fix_run("301", 6 * 3600, "success")]
+            fails = runs[:3]
+        self.runs_by_wf[FIX_WF] = [{k: r[k] for k in ("id", "status", "mode", "startedAt", "stoppedAt")} for r in runs]
+        self.run_details.update({r["id"]: r for r in runs})
+        # the failure ping n8n sends the phone, kept in the inbox with its link ("/<add-on slug>/<route>")
+        self.inbox = [i for i in self.inbox if i.get("id") != FIX_PING]
+        self.inbox.insert(0, {"id": FIX_PING, "createdAt": fails[0]["startedAt"], "updatedAt": fails[0]["startedAt"],
+                              "source": "agent", "title": "Quiz Night: trivia failed",
+                              "message": f"Run {fails[0]['id']} stopped at \"{FIX_NODE}\": {FIX_ERROR}",
+                              "link": f"/{FIX_SLUG}/agent/n8n:{FIX_WF}/run/{fails[0]['id']}"})
+        record = {"dedupe_key": FIX_KEY, "agent_id": "n8n:" + FIX_WF, "error": FIX_ERROR, "resolvedAt": None,
+                  "count": len(fails), "firstSeen": fails[-1]["startedAt"],
+                  "lastSeen": fails[0]["startedAt"], "runs": [{"id": r["id"], "at": r["startedAt"], "node": FIX_NODE}
+                                                              for r in fails], "ticketId": None, "ticketStatus": None}
+        if name != "failed":
+            status = "needs_isaac" if name == "needs" else "open"
+            t = {"id": FIX_TICKET, "createdAt": fails[-1]["startedAt"], "updatedAt": iso(5 * MIN), "type": "bug",
+                 "agent": FIX_AGENT["name"], "agent_id": FIX_AGENT["id"],
+                 "title": "Quiz Night: trivia fails: TypeError: Cannot read properties of undefined (reading 'title')",
+                 "details": "Run 305 of Quiz Night: trivia failed at \"Write questions\".\nError from n8n: " + FIX_ERROR,
+                 "status": status, "source": "The Bridge · Alex", "resolution": None, "comments": None,
+                 "origin": "failed_run", "run_id": "305", "node": FIX_NODE, "dedupe_key": FIX_KEY,
+                 "occurrences": len(fails), "last_seen": fails[0]["startedAt"], "runs": json.dumps(record["runs"])}
+            if name == "needs":
+                t["owner"] = "Quiz Booth plugin · Quiz session"
+                t["brief"] = FIX_BRIEF
+                t["comments"] = json.dumps([{"at": iso(5 * MIN), "author": "Engineer", "text":
+                                             "The workflow is fine: the plugin sends rounds without a title. That "
+                                             "lives outside n8n, so it needs the Quiz session. I wrote a brief."}])
+            self.tickets.insert(0, t)
+            record.update(ticketId=FIX_TICKET, ticketStatus=status)
+        for r in fails:
+            self.failures[r["id"]] = record
+
+    def _record_ticket(self, key, tid, status):
+        for rec in self.failures.values():
+            if rec.get("dedupe_key") == key:
+                rec.update(ticketId=tid, ticketStatus=status)
+
+    async def _failure(self, request, body):
+        rec = self.failures.get(request.query.get("run"))
+        if rec is None:
+            return web.json_response({"ok": False, "error": f"run {request.query.get('run')} not found among recent "
+                                                            "failures"}, status=400)
+        return web.json_response(rec)
 
     async def _oc_scene(self, request):
         self.oc_sessions = oc_seed(request.query.get("name") or "default")
@@ -330,7 +423,7 @@ class FakeN8n:
         return web.json_response(self.precheck)
 
     async def _runs(self, request, body):
-        return web.json_response(self.runs)
+        return web.json_response(self.runs_by_wf.get(request.query.get("workflowId"), self.runs))
 
     async def _run(self, request, body):
         run = self.run_details.get(request.query.get("id"))
@@ -355,9 +448,11 @@ class FakeN8n:
         t = next((t for t in self.tickets if t["id"] == body.get("id")), None)
         if t is None:
             return web.json_response({"ok": False, "error": f"ticket {body.get('id')} not found"}, status=400)
-        for k in ("status", "resolution"):
+        for k in ("status", "resolution", "owner", "brief"):  # owner + brief: the Engineer's triage
             if body.get(k) is not None:
                 t[k] = body[k]
+        if t.get("dedupe_key") and body.get("status"):
+            self._record_ticket(t["dedupe_key"], t["id"], body["status"])
         if body.get("comment"):
             comments = json.loads(t["comments"]) if t.get("comments") else []
             comments.append({"at": "2026-11-18T18:00:00.000Z", "author": body.get("author"),
@@ -371,13 +466,31 @@ class FakeN8n:
         body = body or {}
         if not body.get("title") and not body.get("details"):
             return web.json_response({"ok": False, "error": "empty ticket: a title or details is required"}, status=400)
-        new_id = max([t["id"] for t in self.tickets] + [0]) + 1
-        self.tickets.insert(0, {"id": new_id, "createdAt": "2026-11-18T18:00:00.000Z",
-                                "updatedAt": "2026-11-18T18:00:00.000Z", "type": body.get("type"),
-                                "agent": body.get("agent"), "agent_id": body.get("agent_id"),
-                                "title": body.get("title"), "details": body.get("details"), "status": "open",
-                                "source": body.get("source"), "resolution": None, "comments": None})
-        return web.json_response({"ok": True, "id": new_id})
+        if body.get("run_id") is not None and not re.fullmatch(r"[0-9]+", str(body["run_id"])):
+            return web.json_response({"ok": False, "error": "run_id must be digits"}, status=400)
+        key = body.get("dedupe_key")
+        if key:  # an open ticket for the same error: n8n attaches the repeat itself
+            same = next((t for t in self.tickets if t.get("dedupe_key") == key
+                         and t.get("status") not in ("done", "closed")), None)
+            if same is not None:
+                return web.json_response({"ok": True, "id": same["id"], "title": same.get("title"), "duplicate": True})
+        new_id = self.next_ticket or max([t["id"] for t in self.tickets] + [0]) + 1
+        self.next_ticket = None
+        row = {"id": new_id, "createdAt": "2026-11-18T18:00:00.000Z",
+               "updatedAt": "2026-11-18T18:00:00.000Z", "type": body.get("type"),
+               "agent": body.get("agent"), "agent_id": body.get("agent_id"),
+               "title": body.get("title"), "details": body.get("details"), "status": "open",
+               "source": body.get("source"), "resolution": None, "comments": None}
+        if body.get("run_id"):
+            rec = self.failures.get(str(body["run_id"])) or {}
+            now = iso(0)
+            row.update(createdAt=now, updatedAt=now, origin="failed_run", run_id=str(body["run_id"]),
+                       node=body.get("node"), dedupe_key=key, occurrences=rec.get("count", 1),
+                       last_seen=rec.get("lastSeen"), runs=json.dumps(rec.get("runs") or []))
+            if key:
+                self._record_ticket(key, new_id, "open")
+        self.tickets.insert(0, row)
+        return web.json_response({"ok": True, "id": new_id, "title": row["title"], "duplicate": False})
 
     async def _apply(self, request, body):
         body = body or {}
@@ -434,6 +547,7 @@ ROUTES = {
     ("GET", "bridge/runs"): FakeN8n._runs,
     ("GET", "bridge/run"): FakeN8n._run,
     ("GET", "bridge/agent-output"): FakeN8n._output,
+    ("GET", "bridge/failure"): FakeN8n._failure,
     ("POST", "bridge/chat"): FakeN8n._chat,
     ("POST", "agent-hub/ticket"): FakeN8n._ticket,
     ("POST", "bridge/ticket-update"): FakeN8n._ticket_update,

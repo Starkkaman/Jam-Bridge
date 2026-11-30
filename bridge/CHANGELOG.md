@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0
+
+- **Get this fixed.** A failed run has a **Get this fixed** key: a guarded sheet checks that n8n answers and that no
+  ticket is open for this error, shows the ticket it will file (title, agent, run, node, error, start time) and takes an
+  optional note. The ticket goes to the Chief Engineer, who looks at it within 15 min. When n8n already has an open
+  ticket for the same error, the run shows **Seen 3× · Ticket #N** instead and links to it (n8n attaches repeats itself).
+- **How it starts.** The run page says how the agent is started ("Started by …", "Scheduled", "From a webhook") from
+  n8n's new `trigger` and `startedBy` fields, instead of "Ask again in Chat" for every webhook. Without them the old
+  sentence stays. Try again is no longer lit: Get this fixed is the one lit key on a failed run.
+- **Tickets from a failed run** carry a "From a failed run" chip and a Failed runs list (seen n×, last time; each row
+  opens the run). When the Engineer finds the cause outside n8n, the ticket shows the owner and a brief with
+  **Copy for …** (if the browser blocks copying, the brief is selected for you).
+- **Now:** the failure card links to Get this fixed (or to the open ticket, with how often the error was seen).
+- **Deep links from notifications.** `/<add-on slug>/<route>` (for example `/<add-on slug>/ticket/7`) opens The Bridge
+  on that page, and the Home Assistant address follows you around the app. Unknown routes are ignored. Inbox rows n8n
+  sent with a link (the failure ping links to its run) open that page.
+- New endpoint `POST api/agents/{id}/runs/{runId}/fix` (one ticket per 10 s per user, audited as `ticket.fix`); the run
+  endpoint now carries n8n's failure record (30 s cache).
+
 ## 0.3.0
 
 - **Agents by job.** The Agents tab groups agents in a fixed order: Engineering, Home, Security, Downloads, Library &

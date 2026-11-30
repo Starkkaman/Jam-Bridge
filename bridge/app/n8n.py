@@ -24,6 +24,7 @@ ALLOWED = frozenset({
     ("GET", "bridge/runs"),
     ("GET", "bridge/run"),
     ("GET", "bridge/agent-output"),
+    ("GET", "bridge/failure"),
     ("POST", "bridge/chat"),
     ("POST", "agent-hub/ticket"),
     ("POST", "bridge/ticket-update"),
@@ -146,8 +147,9 @@ class N8n:
             # an unknown id (agent-output, run), a workflow that can't re-run (500) or a scan already running (409):
             # n8n itself is fine
             # OpenCode: a 400 (bad id, "session <id> not found", not a Bridge session) or a 409 (busy) is an answer
+            # bridge/failure: 400 {ok: false, error: "not found"} = that run has no failure record
             if path in ("bridge/agent-output", "bridge/run", "bridge/run-now", "bridge/library/scan") or (
-                    path.startswith("bridge/opencode/") and 400 <= status < 500):
+                    (path.startswith("bridge/opencode/") or path == "bridge/failure") and 400 <= status < 500):
                 self._set_health(True)
             else:
                 self._set_health(False, err.message, err.code)
@@ -226,6 +228,10 @@ class N8n:
 
     async def run(self, execution_id):
         return await self.shared(f"run:{execution_id}", "GET", "bridge/run", {"id": execution_id})
+
+    async def failure(self, execution_id):
+        """The failure record of a failed run (docs/BRIDGE.md §15); 400 when that run has none."""
+        return await self.shared(f"failure:{execution_id}", "GET", "bridge/failure", {"run": execution_id})
 
     async def agent_output(self, agent_id):
         return await self.shared(f"output:{agent_id}", "GET", "bridge/agent-output", {"id": agent_id})

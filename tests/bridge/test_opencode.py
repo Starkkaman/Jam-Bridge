@@ -307,7 +307,7 @@ async def test_state_carries_the_opencode_url(bridge_factory, fake_n8n):
     assert d["opencodeUrl"] is None
     b.app[server.K_CFG].opencode_url = "http://opencode.example:4096"
     r, d = await b.get("/api/state")
-    assert d["opencodeUrl"] == "http://opencode.example:4096" and d["version"] == "0.3.0"
+    assert d["opencodeUrl"] == "http://opencode.example:4096" and d["version"] == server.api.APP_VERSION
 
 
 def test_opencode_url_option(tmp_path):

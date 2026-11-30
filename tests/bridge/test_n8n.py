@@ -29,7 +29,7 @@ async def test_allow_list_is_enforced_before_any_io(tmp_path):
             await n.request(method, path)
         assert e.value.code == "not_allowed"
     assert ("POST", "bridge/chat") in ALLOWED and ("POST", "agent-hub/chat") not in ALLOWED
-    assert len(ALLOWED) == 18
+    assert len(ALLOWED) == 19  # 0.4.0: GET bridge/failure
     assert {("GET", "bridge/opencode/agents"), ("GET", "bridge/opencode/sessions"), ("GET", "bridge/opencode/session"),
             ("POST", "bridge/opencode/message")} <= ALLOWED
     await n.close()

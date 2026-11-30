@@ -69,6 +69,12 @@ MIGRATIONS = [
     CREATE TABLE cache (key TEXT PRIMARY KEY, json TEXT, fetched_at INTEGER, ok INTEGER, error TEXT);
     CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT);
     """,
+    # 0.4.0: a ticket filed from a failed run (docs/BRIDGE.md §15): run, node, dedupe key, repeats, owner, brief;
+    # an inbox row's link ("/<add-on slug>/<route>", opened in the app)
+    """
+    ALTER TABLE tickets ADD COLUMN fix_json TEXT;
+    ALTER TABLE inbox ADD COLUMN link TEXT;
+    """,
 ]
 
 
@@ -93,6 +99,10 @@ def _clip(value, n):
         return None
     s = value if isinstance(value, str) else str(value)
     return s[:n]
+
+
+def _json_or_none(obj):
+    return None if obj is None else json.dumps(obj, sort_keys=True)
 
 
 def auto_title(text):
@@ -120,6 +130,36 @@ def parse_comments(raw):
         elif isinstance(c, str):
             out.append({"at": None, "author": "", "text": c[:4000]})
     return out, None
+
+
+def ticket_fix(t):
+    """The failed-run fields of a bridge/tickets row (0.4.0, docs/BRIDGE.md §15), clipped; None when it has none.
+    `runs` is a JSON string or a list of {id, at, node}; times become epoch ms."""
+    runs_raw = t.get("runs")
+    if isinstance(runs_raw, str):
+        try:
+            runs_raw = json.loads(runs_raw)
+        except ValueError:
+            runs_raw = None
+    runs = []
+    for r in runs_raw if isinstance(runs_raw, list) else []:
+        if isinstance(r, dict) and r.get("id") is not None and len(runs) < 50:
+            at = r.get("at")
+            runs.append({"id": _clip(r["id"], 40), "at": at if isinstance(at, int) and not isinstance(at, bool)
+                         else iso_to_ms(at), "node": _clip(r.get("node"), 200)})
+    occ = t.get("occurrences")
+    last = t.get("last_seen")
+    fix = {"origin": _clip(t.get("origin"), 40), "runId": _clip(t.get("run_id"), 40), "node": _clip(t.get("node"), 200),
+           "dedupeKey": _clip(t.get("dedupe_key"), 500),
+           "occurrences": occ if isinstance(occ, int) and not isinstance(occ, bool) and occ >= 0 else None,
+           "lastSeen": last if isinstance(last, int) and not isinstance(last, bool) else iso_to_ms(last),
+           "runs": runs, "owner": _clip(t.get("owner"), 200), "brief": _clip(t.get("brief"), 1500)}
+    if not runs and all(v is None for k, v in fix.items() if k != "runs"):
+        return None
+    return fix
+
+
+FIX_KEYS = ("origin", "runId", "node", "dedupeKey", "occurrences", "lastSeen", "runs", "owner", "brief")
 
 
 # Ticket statuses n8n accepts (bridge/ticket-update). The Engineer (an OpenCode agent on the ticket inbox) sets
@@ -416,26 +456,28 @@ class DB:
                 vals = (_clip(t.get("type"), 40), agent, agent_id, match, _clip(t.get("title"), 500),
                         _clip(t.get("details"), 8000), _clip(t.get("status"), 40), _clip(t.get("source"), 200),
                         _clip(t.get("resolution"), 4000), comments_json, iso_to_ms(t.get("createdAt")),
-                        iso_to_ms(t.get("updatedAt")))
+                        iso_to_ms(t.get("updatedAt")), _json_or_none(ticket_fix(t)))
                 old = self.q1("SELECT type, agent, agent_id, agent_match, title, details, status, source, resolution,"
-                              " comments_json, created_at, updated_at FROM tickets WHERE id=?", (t["id"],))
+                              " comments_json, created_at, updated_at, fix_json FROM tickets WHERE id=?", (t["id"],))
                 if old is not None and tuple(old) == vals:
                     continue
                 self.conn.execute(
                     "INSERT OR REPLACE INTO tickets (id, type, agent, agent_id, agent_match, title, details, status,"
-                    " source, resolution, comments_json, created_at, updated_at, fetched_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (t["id"], *vals, now))
+                    " source, resolution, comments_json, created_at, updated_at, fix_json, fetched_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (t["id"], *vals, now))
                 changed.append(t["id"])
         return changed
 
     @staticmethod
     def ticket_dict(r):
         c = json.loads(r["comments_json"] or '{"list": [], "raw": null}')
+        fix = json.loads(r["fix_json"]) if r["fix_json"] else {"runs": []}
         return {"id": r["id"], "type": r["type"], "agent": r["agent"], "agentId": r["agent_id"],
                 "agentMatch": r["agent_match"], "title": r["title"], "details": r["details"], "status": r["status"],
                 "group": ticket_group(r["status"]),
                 "source": r["source"], "resolution": r["resolution"], "comments": c.get("list") or [],
-                "commentsRaw": c.get("raw"), "createdAt": r["created_at"], "updatedAt": r["updated_at"]}
+                "commentsRaw": c.get("raw"), "createdAt": r["created_at"], "updatedAt": r["updated_at"],
+                **{k: fix.get(k) for k in FIX_KEYS}}
 
     def list_tickets(self, status=None):
         if status:
@@ -477,14 +519,15 @@ class DB:
                 if not isinstance(i, dict) or not isinstance(i.get("id"), int):
                     continue
                 exists = self.q1("SELECT 1 FROM inbox WHERE id=?", (i["id"],))
+                link = i.get("link") if isinstance(i.get("link"), str) and len(i["link"]) <= 400 else None
                 vals = (_clip(i.get("source"), 80), _clip(i.get("title"), 500), _clip(i.get("message"), 64 * 1024),
-                        iso_to_ms(i.get("createdAt")))
+                        iso_to_ms(i.get("createdAt")), link)
                 if exists:
-                    self.conn.execute("UPDATE inbox SET source=?, title=?, message=?, created_at=? WHERE id=?",
+                    self.conn.execute("UPDATE inbox SET source=?, title=?, message=?, created_at=?, link=? WHERE id=?",
                                       (*vals, i["id"]))
                 else:
-                    self.conn.execute("INSERT INTO inbox (id, source, title, message, created_at, first_seen_at)"
-                                      " VALUES (?,?,?,?,?,?)", (i["id"], *vals, now))
+                    self.conn.execute("INSERT INTO inbox (id, source, title, message, created_at, link, first_seen_at)"
+                                      " VALUES (?,?,?,?,?,?,?)", (i["id"], *vals, now))
                     new.append(i["id"])
         return new
 
@@ -494,7 +537,7 @@ class DB:
         else:
             rows = self.q("SELECT * FROM inbox ORDER BY id DESC LIMIT ?", (limit,))
         return [{"id": r["id"], "source": r["source"], "title": r["title"], "message": r["message"],
-                 "createdAt": r["created_at"], "firstSeenAt": r["first_seen_at"]} for r in rows]
+                 "createdAt": r["created_at"], "firstSeenAt": r["first_seen_at"], "link": r["link"]} for r in rows]
 
     def inbox_unread(self, user_id):
         return self.q1("SELECT COUNT(*) FROM inbox WHERE first_seen_at>?", (self.read_at(user_id, "inbox"),))[0]

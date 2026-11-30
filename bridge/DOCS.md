@@ -40,6 +40,30 @@ when you come back.
   15-30 s only; they are never written to the database. What you send is in the audit log as "sent a message", without
   the text.
 
+## Links from notifications
+
+A notification (or any Home Assistant link) can open The Bridge on a given page: use `/<add-on slug>/<route>`, where
+`<add-on slug>` is the part of the address after your Home Assistant host when The Bridge is open. For example
+`/<add-on slug>/ticket/7` opens ticket 7. While you move around The Bridge, the address in Home Assistant follows, so a
+copied address opens the same page. Routes:
+
+| Route | Opens |
+|---|---|
+| (none) or `now` | Now |
+| `ticket/<number>` | A ticket |
+| `tickets`, `tickets/new`, `tickets/open\|needs\|progress\|done` | Tickets, a new ticket, a filter |
+| `agent/<agent id>` | An agent (ids as n8n lists them, e.g. `n8n:<workflowId>`, `svc:<name>`) |
+| `agent/<agent id>/run/<run number>` | One run of an agent (a failed run offers Get this fixed) |
+| `oc/<OpenCode agent id>/<session id>` or `oc/<OpenCode agent id>/new` | An OpenCode chat |
+| `session/<machine>/<session id>` | A Claude session |
+| `chat`, `chat/list`, `chat/<thread id>` | Chat |
+| `crew`, `crew/agents` | Crew |
+| `tasks`, `library`, `inbox`, `more`, `settings` | Those pages |
+
+Anything else is ignored and The Bridge opens where it was. In the Inbox, a message n8n sent with a link (a failed
+run's ping, for example) opens that page when you tap it. Example notification action (`notify.mobile_app_<phone>`):
+`data: {url: "/<add-on slug>/agent/n8n:<workflowId>/run/<run number>"}`.
+
 ## Troubleshooting
 
 - **"n8n unreachable since …"**: the last good data stays on screen; check `n8n_url` and that n8n accepts the HA

@@ -46,6 +46,7 @@ K_CREW = web.AppKey("crew", object)
 K_JOBS = web.AppKey("jobs", object)
 K_CONV = web.AppKey("conversations", object)
 K_OC = web.AppKey("opencode", object)
+K_FIX = web.AppKey("fix", dict)  # Get this fixed: last filing per HA user (epoch ms), for the rate limit
 K_HUB = web.AppKey("hub", object)
 K_CLOCK = web.AppKey("clock", object)
 K_STATIC = web.AppKey("static", object)
@@ -262,6 +263,7 @@ def build_app(cfg, clock=None, pollers=True, connect_crew=True, static_dir=None,
     app[K_CONV] = conv
     oc = OpenCode(n8n, clock)  # OpenCode agents and sessions: process memory only, never in SQLite
     app[K_OC] = oc
+    app[K_FIX] = {}
 
     def on_visibility(visible):
         if not visible:  # the last page went away (SSE unsubscribe): forget every conversation now

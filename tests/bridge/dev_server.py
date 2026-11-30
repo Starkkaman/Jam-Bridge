@@ -84,6 +84,8 @@ async def main():
     ap.add_argument("--data", help="data folder (default: a new temp folder)")
     ap.add_argument("--scale", type=float, default=1.0, help="time scale (0.1 = ten times faster)")
     ap.add_argument("--require-key", action="store_true", help="fake n8n answers 401 without the dev key")
+    ap.add_argument("--fix-scene", choices=("failed", "repeat", "needs"),
+                    help="Get this fixed: add the failing Quiz Night agent (also GET /fake/fix/scene?name=)")
     a = ap.parse_args()
     data = pathlib.Path(a.data or tempfile.mkdtemp(prefix="bridge-dev-"))
     data.mkdir(parents=True, exist_ok=True)
@@ -91,6 +93,8 @@ async def main():
 
     fake_n8n = FakeN8n(scale=a.scale, require_key=DEV_KEY if a.require_key else None)
     fake_n8n.tickets[:0] = json.loads((HERE / "fixtures" / "n8n" / "tickets-engineer.json").read_text())
+    if a.fix_scene:
+        fake_n8n.fix_scene(a.fix_scene)
     fake_core = FakeCore(token=DEV_TOKEN, scale=a.scale)
     os.environ.update({
         "BRIDGE_DEV": "1", "BRIDGE_DATA": str(data), "BRIDGE_OPTIONS": str(data / "options.json"),

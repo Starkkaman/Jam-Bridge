@@ -16,7 +16,7 @@ from .db import RETRYABLE, THEMES, TICKET_STATUSES, USER_TEXT_MAX
 from .n8n import N8nError
 from . import opencode as oc_mod
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 
 APPROVE_COMMENT = "Approved"
 LIMITS = {"title": 120, "details": 4000, "comment": 4000, "resolution": 2000}
@@ -34,6 +34,10 @@ RUN_TTL_LIVE = 15
 RUN_TTL_DONE = 86400
 AGENT_RUN_TTL = 60  # api/agents/{id}/runs/{runId}
 AGENT_OUTPUT_TTL = 30  # api/agents/{id}/output
+FAILURE_TTL = 30  # n8n's failure record of a failed run (folded into api/agents/{id}/runs/{runId})
+FIX_EVERY = 10  # Get this fixed: one filing per HA user per 10 s
+FIX_PICKUP_MIN = 15  # the Engineer's dispatch interval, shown after filing
+BAD_RUN = ("error", "crashed", "failed")
 OUTPUT_FRESH_MIN = 5  # Refresh asks n8n again unless the copy is younger than this
 CHAT_CONTROLS = ("send", "transcript")
 SAFE_FIX = ("low", "replace_trailer")  # the owner's decision 1: "Apply all safe"
@@ -472,7 +476,59 @@ async def get_agent_run(request):
     await audit(db, user, "agent.run", aid, f"run {rid}" + (" · cached" if out["cached"] else ""))
     out["run"] = run
     out["agentId"] = aid
+    out["failure"] = None
+    if run.get("status") in BAD_RUN:
+        try:
+            out["failure"] = await _failure(request, rid, fresh=request.query.get("fresh") == "1")
+        except N8nError as err:
+            out["failureError"] = err.message
     return web.json_response(out)
+
+
+def failure_view(raw):
+    """n8n's bridge/failure answer -> {dedupeKey, agentId, error, count, firstSeen, lastSeen, resolvedAt,
+    runs[{id, at, node}] (newest first, at most 20), ticketId, ticketStatus}, clipped; None when it isn't a record.
+    The dedupe key is opaque ("n8n:<id>|<error>"): passed on, never parsed."""
+    if not isinstance(raw, dict) or raw.get("ok") is False:
+        return None
+
+    def txt(v, n):
+        return v[:n] if isinstance(v, str) and v else None
+
+    def num(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+    runs = []
+    for r in raw.get("runs") if isinstance(raw.get("runs"), list) else []:
+        if isinstance(r, dict) and r.get("id") is not None and EXEC_RE.match(str(r["id"])) and len(runs) < 20:
+            runs.append({"id": str(r["id"]), "at": txt(r.get("at"), 40) if not num(r.get("at")) else r["at"],
+                         "node": txt(r.get("node"), 200)})
+    count = num(raw.get("count"))
+    tid = num(raw.get("ticketId"))
+    return {"dedupeKey": txt(raw.get("dedupe_key"), 500), "agentId": txt(raw.get("agent_id"), 200),
+            "error": txt(raw.get("error"), 4000), "resolvedAt": txt(raw.get("resolvedAt"), 40), "count": count if count and count > 0 else len(runs) or 1,
+            "firstSeen": txt(raw.get("firstSeen"), 40), "lastSeen": txt(raw.get("lastSeen"), 40), "runs": runs,
+            "ticketId": tid if tid and tid > 0 else None,
+            "ticketStatus": txt(raw.get("ticketStatus"), 40) if tid else None}
+
+
+async def _failure(request, rid, fresh=False):
+    """The failure record of run `rid` (30 s cache; `fresh` asks again unless the copy is < 5 s old). n8n's 400 "not
+    found" (the run didn't fail there) is a record of None, cached the same way. Raises N8nError otherwise."""
+    db, n8n, *_, clock = ctx(request)
+    key = f"failure:{rid}"
+    c = await db.a("cache_get", key)
+    now = clock.now_ms()
+    if c and isinstance(c["data"], dict) and "record" in c["data"] and c["at"] and now - c["at"] < (OUTPUT_FRESH_MIN if fresh else FAILURE_TTL) * 1000:
+        return c["data"].get("record")
+    try:
+        record = failure_view(await n8n.failure(rid))
+    except N8nError as err:
+        if err.code != "http" or not (err.status and 400 <= err.status < 500):
+            raise
+        record = None
+    await db.a("cache_put", key, {"record": record})
+    return record
 
 
 async def get_agent_output2(request):
@@ -980,10 +1036,18 @@ async def update_ticket(request, body, user):
 
 
 async def _ticket_call(request, user, kind, target, summary, payload, client_id):
-    db, n8n, crew, jobs, hub, clock = ctx(request)
+    db = ctx(request)[0]
     action_id, existing = await db.a("begin_action", user, kind, target, summary, client_id)
     if existing is not None:
         return duplicate(existing)
+    res = await _ticket_send(request, kind, action_id, payload)
+    result = {k: v for k, v in res.items() if isinstance(v, (int, float, bool, str))} if isinstance(res, dict) else {}
+    return web.json_response({"ok": True, "result": result})
+
+
+async def _ticket_send(request, kind, action_id, payload):
+    """Send a ticket write to n8n and finish its audit row; n8n's refusals become 409 refused with its words."""
+    db, n8n, crew, jobs, hub, clock = ctx(request)
     send = n8n.ticket_update if kind == "ticket.update" else n8n.ticket
     try:
         res = await send({k: v for k, v in payload.items() if v is not None})
@@ -1000,8 +1064,93 @@ async def _ticket_call(request, user, kind, target, summary, payload, client_id)
         raise ApiError(409, "refused", error)
     await db.a("finish_action", action_id, "ok")
     jobs.kick("tickets", "status")
-    result = {k: v for k, v in res.items() if isinstance(v, (int, float, bool, str))} if isinstance(res, dict) else {}
-    return web.json_response({"ok": True, "result": result})
+    return res
+
+
+def short_error(error):
+    """The first line of n8n's error, without "Bad job:" and a trailing "[line N]" (for the ticket title)."""
+    line = next((ln.strip() for ln in str(error or "").splitlines() if ln.strip()), "")
+    line = re.sub(r"^(bad job|error):\s*", "", line, flags=re.I)
+    line = re.sub(r"\s*\[line \d+\]\s*$", "", line)
+    return line or "an error"
+
+
+def fix_title(agent_name, error):
+    title = f"{agent_name} fails: {short_error(error)}"
+    return title if len(title) <= LIMITS["title"] else title[:LIMITS["title"] - 1].rstrip() + "…"
+
+
+@write()
+async def post_run_fix(request, body, user):
+    """Get this fixed: {note?, clientId} -> {ok, ticketId, alreadyFiled, result}. Files a bug ticket for a failed run
+    of this agent through agent-hub/ticket (run_id, node, dedupe_key from n8n's failure record); n8n answers
+    duplicate: true when an open ticket already has that dedupe key. One filing per user per 10 s (429)."""
+    db, n8n, crew, jobs, hub, clock = ctx(request)
+    aid, rid = request.match_info["aid"], request.match_info["rid"]
+    status, _ = await cached_status(db)
+    agent = _known_agent(status, aid)
+    if not EXEC_RE.match(rid):
+        raise ApiError(400, "invalid", "runId must be an n8n execution id")
+    wf = agents_mod.bare_workflow_id(agent.get("workflowId"))
+    if agents_mod.group_of(agent) == "system" or agent.get("tracked") is False or not wf:
+        raise ApiError(404, "no_runs", "This agent keeps no runs")
+    note = clean_text(body.get("note"), "note", LIMITS["comment"])
+    action_id, existing = await db.a("begin_action", user, "ticket.fix", aid, f"run {rid}", body["clientId"])
+    if existing is not None:
+        return duplicate(existing)
+    last = request.app[_k("K_FIX")]
+    now = clock.now_ms()
+    left = FIX_EVERY - (now - last.get(user.id, -10 ** 15)) / 1000
+    if left > 0:
+        await db.a("finish_action", action_id, "refused", "rate_limited")
+        raise ApiError(429, "rate_limited", f"One ticket every {FIX_EVERY} s. Try again in a moment.",
+                       {"retryAfter": max(1, round(left))})
+    try:
+        out = await _cached_proxy(request, f"run:{rid}", AGENT_RUN_TTL, lambda: n8n.run(rid))
+    except ApiError as err:
+        await db.a("finish_action", action_id, "error", err.code)
+        if err.code == "n8n_http":
+            raise ApiError(404, "no_run", f"n8n has no run {rid}") from None
+        raise
+    run = out["data"]
+    if not isinstance(run, dict) or (run.get("workflowId") and agents_mod.bare_workflow_id(run["workflowId"]) != wf):
+        await db.a("finish_action", action_id, "refused", "other workflow")
+        raise ApiError(404, "no_run", f"Run {rid} is not a run of this agent")
+    if run.get("status") not in BAD_RUN:
+        await db.a("finish_action", action_id, "refused", "not_failed")
+        raise ApiError(409, "not_failed", f"Run {rid} didn't fail")
+    try:
+        record = await _failure(request, rid, fresh=True)
+    except N8nError:
+        record = None  # file it anyway: n8n works out the dedupe key itself when it gets none
+    name = str(agent.get("name") or aid)[:80]
+    node = str(run.get("lastNode") or "")[:200] or None
+    error = str(run.get("error") or "")[:1500]
+    lines = [f"Run {rid} of {name} failed" + (f" at \"{node}\"." if node else ".")]
+    if run.get("startedAt"):
+        lines.append(f"Started: {str(run['startedAt'])[:40]}")
+    if error:
+        lines.append(f"Error from n8n: {error}")
+    if record and record.get("count", 1) > 1:
+        lines.append(f"Seen {record['count']} times" + (f", first {record['firstSeen']}" if record.get("firstSeen") else ""))
+    if note:
+        lines.append(f"Note from {user.display}: {note}")
+    details = "\n".join(lines)[:LIMITS["details"]]
+    payload = {"action": "create", "type": "bug", "title": fix_title(name, run.get("error")), "details": details,
+               "agent": name, "agent_id": aid, "run_id": rid, "node": node,
+               "dedupe_key": (record or {}).get("dedupeKey"), "source": f"The Bridge · {user.display}"}
+    last[user.id] = now
+    try:
+        res = await _ticket_send(request, "ticket.fix", action_id, {k: v for k, v in payload.items() if v is not None})
+    except ApiError:
+        last.pop(user.id, None)  # nothing was filed: the user may try again now
+        raise
+    res = res if isinstance(res, dict) else {}
+    tid = res.get("id") if isinstance(res.get("id"), int) and not isinstance(res.get("id"), bool) else None
+    await db.a("cache_put", f"failure:{rid}", {"filed": tid})  # no "record": the next look asks n8n again
+    result = {k: v for k, v in res.items() if isinstance(v, (int, float, bool, str))}
+    return web.json_response({"ok": True, "ticketId": tid, "alreadyFiled": res.get("duplicate") is True,
+                              "pickupMin": FIX_PICKUP_MIN, "result": result})
 
 
 # ---- library ----------------------------------------------------------------------------------------------------------
@@ -1230,6 +1379,7 @@ def register(app):
     r.add_get("/api/tasks/run", get_run)
     r.add_get("/api/agents/output", get_agent_output)
     r.add_get("/api/agents/{aid}/runs/{rid}", get_agent_run)
+    r.add_post("/api/agents/{aid}/runs/{rid}/fix", post_run_fix)
     r.add_get("/api/agents/{aid}/output", get_agent_output2)
     r.add_get("/api/sessions/{machine}/{session}/conversation", get_conversation)
     r.add_post("/api/sessions/{machine}/{session}/conversation/close", post_conversation_close)

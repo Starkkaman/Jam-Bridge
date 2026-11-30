@@ -54,7 +54,7 @@ const enc=encodeURIComponent;
 const API={state:'api/state',overview:'api/overview',crew:'api/crew',threads:'api/threads',thread:id=>'api/threads/'+enc(id),
   messages:(id,before)=>'api/threads/'+enc(id)+'/messages?limit=50'+(before!=null?'&before='+enc(before):''),send:id=>'api/threads/'+enc(id)+'/messages',
   retry:(id,mid)=>'api/threads/'+enc(id)+'/messages/'+enc(mid)+'/retry',read:'api/read',tickets:'api/tickets',ticket:id=>'api/tickets/'+enc(id),
-  tasks:'api/tasks',runs:wf=>'api/tasks/runs?workflowId='+enc(wf),run:(aid,rid)=>'api/agents/'+enc(aid)+'/runs/'+enc(rid),output:aid=>'api/agents/'+enc(aid)+'/output',rerun:'api/agents/rerun',
+  tasks:'api/tasks',runs:wf=>'api/tasks/runs?workflowId='+enc(wf),run:(aid,rid)=>'api/agents/'+enc(aid)+'/runs/'+enc(rid),fix:(aid,rid)=>'api/agents/'+enc(aid)+'/runs/'+enc(rid)+'/fix',output:aid=>'api/agents/'+enc(aid)+'/output',rerun:'api/agents/rerun',
   conv:(mk,id,o)=>'api/sessions/'+enc(mk)+'/'+enc(id)+'/conversation'+(o&&o.after?'?after='+enc(o.after):o&&o.fresh?'?fresh=1':''),convClose:(mk,id)=>'api/sessions/'+enc(mk)+'/'+enc(id)+'/conversation/close',
   library:'api/library',precheck:'api/library/precheck',apply:'api/library/apply',inbox:b=>'api/inbox'+(b!=null?'?before='+enc(b):''),
   command:'api/claude/command',dismiss:'api/claude/dismiss',settings:'api/settings',events:'api/events',
@@ -70,7 +70,7 @@ async function req(method,url,body){
 const get=u=>req('GET',u),post=(u,b)=>req('POST',u,b),patch=(u,b)=>req('PATCH',u,b);
 
 /* ---------- data: one cache per endpoint; views ask with use(), which fetches once and re-renders ---------- */
-const D={state:null,overview:null,crew:null,threads:null,msgs:{},more:{},tickets:null,tasks:null,runs:{},run:{},output:{},library:null,inbox:null,inboxMore:false,jobs:{},oca:null,ocs:{},oct:{}};
+const D={state:null,overview:null,crew:null,threads:null,msgs:{},more:{},tickets:null,tasks:null,runs:{},run:{},fail:{},output:{},library:null,inbox:null,inboxMore:false,jobs:{},oca:null,ocs:{},oct:{}};
 const ERR={},LOADING={};
 const URLS={state:API.state,overview:API.overview,crew:API.crew,threads:API.threads,tickets:API.tickets,tasks:API.tasks,library:API.library,inbox:API.inbox(),oca:API.ocAgents};
 const PICK={oca:j=>arr(j&&j.agents),threads:j=>arr(j&&(j.threads||j)),tickets:j=>arr(j&&(j.tickets||j)),inbox:j=>{D.inboxMore=!!(j&&j.more);return arr(j&&(j.items||j.inbox||j));},
@@ -88,7 +88,7 @@ function onLoaded(k){
 }
 /* refetch whatever the page holds (after an SSE hello: there is no replay) */
 function refetchAll(){D.ocs={};D.oct={};['state','crew','overview','threads','tickets','tasks','library','inbox','oca'].forEach(k=>{if(D[k]!=null||ERR[k]){delete ERR[k];load(k,true);}});
-  D.runs={};D.run={};D.output={};Object.keys(CONV).forEach(k=>delete CONV[k]);const t=S.chat&&S.chat!=='list'&&S.chat!=='new'?S.chat:null;D.msgs={};D.more={};if(t)loadMsgs(t);}
+  D.runs={};D.run={};D.fail={};D.output={};Object.keys(CONV).forEach(k=>delete CONV[k]);const t=S.chat&&S.chat!=='list'&&S.chat!=='new'?S.chat:null;D.msgs={};D.more={};if(t)loadMsgs(t);}
 
 /* ---------- normalised views of the data ---------- */
 const SYS_NAMES=['The Bridge: API','Phone Reply Agent','Engineer: notify','Engineer: dispatch'];
@@ -158,7 +158,7 @@ const health=()=>(D.state&&D.state.health)||{};
 
 /* ---------- state of the page ---------- */
 const S={view:'now',crew:'claude',agent:null,run:null,chat:null,ticket:null,newT:false,tf:'open',inbox:null,theme:'ha',
-  open:{},draft:{type:'bug',agent:'',title:'',details:''},bad:false,drafts:{},page:{},sse:'connecting',sseDownAt:null,stick:false,sess:null};
+  filed:{},fixOpen:null,open:{},draft:{type:'bug',agent:'',title:'',details:''},bad:false,drafts:{},page:{},sse:'connecting',sseDownAt:null,stick:false,sess:null};
 
 /* ---------- scheme: Settings Follow HA / Night / Day, per HA user on the server ---------- */
 const TH_IN={follow_ha:'ha',auto:'ha',ha:'ha',dark:'night',night:'night',light:'day',day:'day'},TH_OUT={ha:'follow_ha',night:'night',day:'day'};
@@ -180,18 +180,21 @@ function toast(msg,undo){const z=$('toastzone');z.textContent='';const t=h('div'
 const failToast=(what,e)=>toast(what+' · '+(e&&e.message||'error'));
 
 /* ---------- guarded dialog with a go/no-go poll: first tap opens + polls, the action lights, second tap acts ----------
-   o.checks: lines [{t, v: go|caut|nogo, word?, note?}] or a function returning a Promise of them (o.pending = placeholder texts). */
+   o.checks: lines [{t, v: go|caut|nogo, word?, note?}] or a function returning a Promise of them (o.pending = placeholder texts).
+   o.body: more content under the poll (Get this fixed: the ticket preview and a note); o.cls: a class for the dialog.
+   A lit o.back key goes unlit while the dialog is open: the dialog's action is then the one lit key. */
 let dlgOpen=false;
 function guarded(o){
-  const z=h('div','dlgzone'),sc=h('div','scrim'),d=h('div','dlg guarded'),tid=uid('dt');
+  const z=h('div','dlgzone'),sc=h('div','scrim'),d=h('div','dlg guarded'+(o.cls?' '+o.cls:'')),tid=uid('dt');
   d.setAttribute('role','dialog');d.tabIndex=-1;d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby',tid);
   const dh=ap(h('div','dh'),plate(o.title),plate('Guarded'));dh.firstChild.id=tid;
   const pend=typeof o.checks==='function'?o.pending:o.checks.map(c=>typeof c==='string'?c:c.t);
   const poll=h('div','poll'),rows=pend.map(t=>{const v=h('span','v','…'),tx=h('span',null,t);poll.append(ap(h('div','ln'),tx,v));return{v,tx};});
-  const db=ap(h('div','db'),h('p',null,o.q),poll);
+  const db=ap(h('div','db'),h('p',null,o.q),poll,o.body||null);
   const bg=['band','tabbar','toastzone'].map($).concat([root.querySelector('.shell')]);bg.forEach(x=>x.inert=true);dlgOpen=true;
+  const wasLit=!!(o.back&&o.back.classList.contains('lit'));if(wasLit)o.back.classList.remove('lit');
   let closed=false;
-  const close=()=>{if(closed)return;closed=true;dlgOpen=false;bg.forEach(x=>x.inert=false);z.remove();document.removeEventListener('keydown',esc);if(o.back&&o.back.isConnected)o.back.focus({preventScroll:true});schedule();};
+  const close=()=>{if(closed)return;closed=true;dlgOpen=false;bg.forEach(x=>x.inert=false);z.remove();document.removeEventListener('keydown',esc);if(o.back&&o.back.isConnected){if(wasLit)o.back.classList.add('lit');o.back.focus({preventScroll:true});}schedule();};
   const esc=e=>{if(e.key==='Escape')close();};
   const act=key(o.act,'',()=>{if(act.disabled)return;close();o.go();});act.disabled=true;
   const df=ap(h('div','df'),key(o.cancel||'Keep waiting','',close),act);
@@ -479,14 +482,19 @@ function outWell(text,max,k,label){
 function patchAgent(id,o){const g=D.crew&&D.crew.agents;if(!g)return;['agents','services','system'].forEach(k=>arr(g[k]).forEach(a=>{if(a.id===id)Object.assign(a,o);}));}
 function runLi(r,name,fn){const [pc,word]=runWord(r),d=h(fn?'button':'div','li');if(fn){d.type='button';d.addEventListener('click',fn);}const t0=tm(r.startedAt);
   ap(d,pip(pc),h('span','t',(name?name+' · ':'')+whenLong(t0)),h('span','m',r.stoppedAt&&r.startedAt?dur(tm(r.stoppedAt)-t0):''),h('span',fn?'go':null),
-    h('span','s',[r.id?'Run '+r.id:'Last run',r.mode?modeW(r.mode):null,word].filter(Boolean).join(' · ')));
+    h('span','s',[r.id?'Run '+r.id:'Last run',startWord(S.view==='crew'?AGENTS.find(x=>x.id===S.agent):null,r),word].filter(Boolean).join(' · ')));
   if(String(S.run)===String(r.id))d.setAttribute('aria-current','true');return d;}
 function lastFailedRun(a){const rs=a.workflowId?D.runs[a.workflowId]:null;return arr(rs).find(r=>r.status==='error'||r.status==='crashed'||r.status==='failed')||null;}
 /* "Try again" needs a run trigger the API doesn't have: the fix key opens the failed run instead (its error and output) */
 function failBanner(a,onDetail){const lr=tm(a.last_run),fr=lastFailedRun(a);
   const txt=(lr?'The last run stopped with an error at '+hm(lr)+'.':'The last run stopped with an error.')+(a.task?' '+a.task:'');
   const fix=onDetail?(fr?key('See error','fix',()=>go('crew',{agent:a.id,crew:'agents',run:fr.id})):null):key('Open','fix',()=>go('crew',{agent:a.id,crew:'agents'}));
-  return banner('warn','◆',a.name+' failed',txt,ap(h('div','keys'),fix));}
+  const ks=ap(h('div','keys'),fix);
+  if(!onDetail){load('tickets');const t=arr(D.tickets).find(x=>(x.origin==='failed_run'||x.runId)&&tStatus(x)!=='done'&&(x.agentId===a.id||agentOfTicket(x)===a));
+    if(t)ks.append(lnk('Ticket #'+t.id+' · seen '+Math.max(+t.occurrences||0,arr(t.runs).length,1)+'×',()=>go('tickets',{ticket:t.id})));
+    else if(fr)ks.append(lnk('Get this fixed',()=>{S.fixOpen=runKey(a,fr.id);go('crew',{agent:a.id,crew:'agents',run:fr.id});}));
+    else if(hasRuns(a))useSub(D.runs,a.workflowId,API.runs(a.workflowId),RUN_PICK);}
+  return banner('warn','◆',a.name+' failed',txt,ks);}
 function missBanner(x){const M=x.M;
   return banner('warn','◆',(M.machine.name||M.key)+' offline','Missed '+x.n+' scheduled run'+(x.n===1?'':'s')+' since '+hm(x.since||tm(M.machine.updatedAt))+'.',
     ap(h('div','keys'),key('Open Crew',alertN()===1?'fix':'',()=>go('crew',{crew:'claude'}))));}   // fix key lit only when it is the only alert
@@ -567,6 +575,7 @@ function talkRow(a,lit){
   return ap(h('p','nochat'),h('span','sym','○'),ap(h('span'),h('b',null,'Can\'t chat: '),noChatWhy(a)));}
 const runKey=(a,id)=>a.id+'/'+id;
 const RUN_ONE=j=>j&&j.run!==undefined?j.run:j;
+const runPick=k=>j=>{D.fail[k]=j&&j.failure?j.failure:null;return RUN_ONE(j);};   // n8n's failure record rides with the run (§15)
 /* agent detail: Latest output + Runs (workflows), Report (services) */
 function agentDetail(m){
   const a=AGENTS.find(x=>x.id===S.agent);if(!a){m.append(ap(h('div','empty'),h('p','h','That agent is gone.'),h('p',null,'n8n no longer reports it.'),key('Back to Crew','',()=>go('crew',{crew:'agents'}))));return;}
@@ -615,12 +624,12 @@ function refreshOut(a){if(S.refreshing)return;S.refreshing=a.id;render();
   get(API.output(a.id)+'?fresh=1').then(j=>{D.output[a.id]=j&&j.output!==undefined?j.output:j;toast('Updated · '+short(a.name));},e=>failToast('Not updated',e)).finally(()=>{S.refreshing=null;render();});}
 /* run view: lamp + word, times, error banner (+ Try again), Summary, What it did, Output */
 function runDetail(m,a){
-  const id=S.run,url=API.run(a.id,id),r=useSub(D.run,runKey(a,id),url,RUN_ONE),e=ERR[url],desk=isDesk();
+  const id=S.run,url=API.run(a.id,id),r=useSub(D.run,runKey(a,id),url,runPick(runKey(a,id))),e=ERR[url],desk=isDesk();
   if(a.workflowId&&hasRuns(a))useSub(D.runs,a.workflowId,API.runs(a.workflowId),RUN_PICK);
   m.append(crumb(a.name,()=>go('crew',{agent:a.id,crew:'agents'}),'Run '+id));
   if(r===undefined){m.append(h('h1','vt','Run '+id));m.append(e?errState('run '+id,e,['Back to '+short(a.name),()=>go('crew',{agent:a.id,crew:'agents'})]):skel(3));return;}
   const [pc,word]=runWord(r),bad=runBad(r),t0=tm(r.startedAt),t1=tm(r.stoppedAt);
-  m.append(ap(h('div','stack'),ap(h('div','row sb'),h('h1','vt','Run '+(r.id||id)),tag(pc,word)),h('p','lead',[short(a.name),r.mode?modeW(r.mode):null].filter(Boolean).join(' · ')),
+  m.append(ap(h('div','stack'),ap(h('div','row sb'),h('h1','vt','Run '+(r.id||id)),tag(pc,word)),h('p','lead',[short(a.name),startWord(a,r)].filter(Boolean).join(' · ')),
     ap(h('div','meta runmeta'),h('span',null,'Started '+whenLong(t0)),h('span',null,t1?'Took '+dur(t1-t0):t0?'Running for '+dur(now()-t0):''))));
   if(bad)m.append(runErr(a,r));
   const L=h('div','stack'),R=h('div','stack');
@@ -638,17 +647,84 @@ function runDetail(m,a){
   R.append(ob);
   m.append(desk?ap(h('div','cols two'),L,R):ap(h('div','stack'),L,R));
 }
+/* how an agent starts (n8n status `trigger` + `startedBy`, §15): the run lead and the sentence under a failed run */
+const TRIGGERS=['schedule','chat','webhook','plugin','manual'];
+const trig=a=>a&&TRIGGERS.includes(a.trigger)?a.trigger:null;
+const sBy=a=>str(a&&a.startedBy).trim().slice(0,80);
+function startWord(a,r){const t=trig(a),by=sBy(a),m=r&&r.mode;
+  if(t&&(!m||m==='webhook'||m==='trigger')){   // a test run in n8n keeps its own word
+    if(t==='plugin')return by?'Started by '+by:'Started by a plugin';
+    if(t==='manual')return by?'Started by '+by:'Started by hand';
+    return t==='webhook'?'From a webhook':t==='chat'?'From a message':'Scheduled';}
+  return m?modeW(m):null;}
+/* startedBy is n8n's label for the start ("Quiz Booth", "Sundays 09:00", "Reply on a phone notification",
+   "Always running"), always sent; trigger may be null (services) */
+function startedLine(a,r){const t=trig(a),by=sBy(a),w=by?' ('+by+')':'',none=', so there\'s nothing to run again from here.';
+  if(t==='plugin')return(by||'A plugin')+' starts it'+none;
+  if(t==='webhook')return'Another app starts it through a webhook'+w+none;
+  if(t==='manual')return(by?by+' starts it by hand in n8n':'Someone starts it by hand in n8n')+none;
+  if(t==='schedule')return'It runs on a schedule'+w+'.'+(a.canRerun?'':' The Bridge can\'t start it early.');
+  if(t==='chat')return'It runs when someone asks it something'+w+', so there\'s nothing to run again here. Ask again in Chat.';
+  if(a.canRerun)return null;
+  if(!t&&by)return by+none;
+  return r.mode==='webhook'?'It runs when someone asks it something, so there\'s nothing to run again here. Ask again in Chat.':'This workflow can\'t be run again from the Bridge.';}
+/* failed run: banner, n8n's error, then Get this fixed (key + one line), then how it starts */
 function runErr(a,r){
   const rs=a.workflowId?arr(D.runs[a.workflowId]):[],newer=rs.filter(x=>tm(x.startedAt)>tm(r.startedAt)),ok=newer.find(x=>x.status==='success');
-  let keys=null,note=null;
-  if(ok)note='A later run worked: Run '+ok.id+', '+whenLong(tm(ok.startedAt))+'.';
-  else if(a.canRerun&&!newer.length){const k=key('Try again','fix');k.addEventListener('click',()=>rerunDlg(a,k));keys=ap(h('div','keys'),k);}
-  else if(!a.canRerun)note=r.mode==='webhook'?'It runs when someone asks it something, so there\'s nothing to run again here. Ask again in Chat.':'This workflow can\'t be run again from the Bridge.';
-  const box=gap(h('div','stack'),'8px');
-  box.append(banner('warn','◆','Run '+r.id+' failed',r.lastNode?'Stopped at “'+r.lastNode+'”.':'Stopped with an error.',keys));
+  let keys=null;
+  if(!ok&&a.canRerun&&!newer.length){const k=key('Try again','');k.addEventListener('click',()=>rerunDlg(a,k));keys=ap(h('div','keys'),k);}   // not lit: Get this fixed is the one lit key
+  const t0=tm(r.startedAt),t1=tm(r.stoppedAt),box=gap(h('div','stack'),'8px');
+  box.append(banner('warn','◆','Run '+r.id+' failed',r.lastNode?'Stopped at “'+r.lastNode+'”'+(t0&&t1?' after '+dur(t1-t0):'')+'.':'Stopped with an error.',keys));
   if(r.error){const w=gap(ap(h('div','well'),h('span','plate','Error from n8n')),'4px');w.style.display='grid';w.append(maskInto(h('span','outw'),r.error));box.append(w);}
+  if(!ok)box.append(fixRow(a,r));
+  const note=ok?'A later run worked: Run '+ok.id+', '+whenLong(tm(ok.startedAt))+'.':startedLine(a,r);
   if(note)box.append(h('p','dim',note));
   return box;}
+const FIX_PICKUP=15;   // the Engineer's dispatch interval (minutes)
+const tOf=id=>id==null?null:arr(D.tickets).find(x=>String(x.id)===String(id))||null;
+/* the ticket for this run's error: just filed here, or named by n8n's failure record; a done ticket doesn't count */
+function fixTicket(a,r){const k=runKey(a,r.id),f=D.fail[k]||null,fl=S.filed[k],id=fl?fl.id:f&&f.ticketId;if(id==null)return null;
+  const t=tOf(id),st=t?str(t.status):fl?'open':str(f&&f.ticketStatus)||'open',T=t||{id,status:st};
+  if(tStatus(T)==='done')return null;
+  const n=Math.max(+(f&&f.count)||1,+(t&&t.occurrences)||0),last=tm(f&&f.lastSeen)||(t&&t.lastSeen)||tm(r.startedAt);
+  return{t:T,n,last,fresh:!!(fl&&!fl.already)};}
+function fixRow(a,r){
+  use('tickets');const k=runKey(a,r.id),x=fixTicket(a,r),row=gap(h('div','stack fixrow'),'4px');
+  if(!x){const b=key('Get this fixed',dlgOpen?'':'lit');   // while the sheet is open its own key is the lit one
+    b.addEventListener('click',()=>fixDlg(a,r,b));
+    row.append(ap(h('div','keys'),b,h('span','dim fxl','Files a ticket for the Chief Engineer with this run and its error.')));
+    if(S.fixOpen===k){S.fixOpen=null;setTimeout(()=>{if(b.isConnected&&!dlgOpen)b.click();});}
+    return row;}
+  const t=x.t;S.fixOpen=null;
+  if(x.n>1&&!x.fresh){const b=key('Seen '+x.n+'× · Ticket #'+t.id,'',()=>go('tickets',{ticket:t.id}));
+    row.append(ap(h('div','keys'),b,h('span','dim fxl','This run is in #'+t.id+' · '+tWord(t)+' · last seen '+hm(x.last))));return row;}
+  const li=h('button','li fxli');li.type='button';li.addEventListener('click',()=>go('tickets',{ticket:t.id}));
+  const st=tStatus(t),open=st==='open',c0=tm(t.createdAt);
+  ap(li,pip(open?'':tPip(st)),h('span','t','Ticket #'+t.id+' · '+tWord(t)),h('span','m',''),h('span','go'),
+    h('span','s',open?'The Engineer looks at it within '+FIX_PICKUP+' min':c0?'Filed '+hm(c0):'Filed'));
+  row.append(ap(h('div','list'),li));return row;}
+const fixTitle=(a,r)=>{const e=(str(r.error).split('\n').map(x=>x.trim()).find(Boolean)||'an error').replace(/^(bad job|error):\s*/i,'').replace(/\s*\[line \d+\]\s*$/,'');
+  const t=a.name+' fails: '+e;return t.length>120?t.slice(0,119).trimEnd()+'…':t;};
+/* the confirm sheet: the guarded dialog (poll: n8n answering, no open ticket for this error → File ticket lights),
+   the ticket preview and an optional note */
+function fixDlg(a,r,back){
+  const k=runKey(a,r.id),t0=tm(r.startedAt),t1=tm(r.stoppedAt),pv=h('div','fxprev');
+  pv.append(plate('Ticket'),h('p','fxtitle',fixTitle(a,r)));
+  const kv=h('dl','kv');[['Agent',a.name],['Run',r.id+(t0&&t1?' · '+dur(t1-t0):'')],['Node',r.lastNode||'—'],['Error',str(r.error)||'—'],
+    ['Started',t0?whenLong(t0)+':'+p2(new Date(t0).getSeconds())+' · '+ago(t0):'—']].forEach(([x,v])=>ap(kv,h('dt',null,x),h('dd',null,v)));
+  pv.append(plate('Includes'),kv);
+  const ta=h('textarea','inp');ta.rows=2;ta.maxLength=4000;ta.id=uid('fxn');ta.placeholder='Anything the Engineer should know';
+  const fl=ap(h('div','fld'),h('label',null,'Note (optional)'),ta);fl.firstChild.htmlFor=ta.id;
+  const checks=()=>get(API.run(a.id,r.id)+'?fresh=1').then(j=>{const f=j&&j.failure||null;D.fail[k]=f;
+      const T=f&&f.ticketId!=null?(tOf(f.ticketId)||{id:f.ticketId,status:f.ticketStatus||'open'}):null,open=T&&tStatus(T)!=='done';
+      return[{t:'n8n is answering',v:'go'},open?{t:'No open ticket for this error',v:'nogo',note:'#'+T.id+' · '+tWord(T)}:{t:'No open ticket for this error',v:'go'}];},
+    e=>[{t:'n8n is answering',v:e&&e.status===0||/n8n/.test(str(e&&e.code))?'nogo':'go'},{t:'No open ticket for this error',v:'nogo',note:'couldn\'t check'}]);
+  guarded({title:'Get this fixed',q:'Files a ticket for the Chief Engineer with this run and its error.',cls:'fixsheet',body:ap(h('div','stack'),pv,fl),
+    pending:['n8n is answering','No open ticket for this error'],checks:()=>(health().n8n||{}).ok===false?Promise.resolve([{t:'n8n is answering',v:'nogo'},{t:'No open ticket for this error',v:'nogo',note:'n8n isn\'t answering'}]):checks(),
+    act:'File ticket',cancel:'Not now',back,
+    go:()=>{const note=ta.value.trim();post(API.fix(a.id,r.id),note?{note}:{}).then(j=>{const id=j&&j.ticketId;
+      if(id!=null){S.filed[k]={id,already:!!j.alreadyFiled};toast(j.alreadyFiled?'Already reported · #'+id:'Ticket filed · #'+id);}else toast('Ticket filed');
+      delete D.run[k];delete D.fail[k];load('tickets',true);render();},e=>failToast('Not filed',e));}});}
 function rerunDlg(a,back){
   guarded({title:'Run again',q:(a.rerunHint||'Runs '+short(a.name)+' again now.')+' Its result shows here as a new run.',
     checks:[{t:'n8n is answering',v:(health().n8n||{}).ok===false?'nogo':'go'},{t:'Not running right now',v:a.task?'nogo':'go'},{t:'Sends your phone a notification again',v:'caut',word:'PHONE'}],
@@ -929,10 +1005,12 @@ function ticketDetail(m,TK){
   const t=TK.find(x=>String(x.id)===String(S.ticket));if(!t){m.append(ap(h('div','empty'),h('p','h','That ticket is gone.'),h('p',null,'n8n no longer lists it.'),key('All tickets','',()=>go('tickets'))));return;}
   const st=tStatus(t),a=agentOfTicket(t);
   m.append(crumb('Tickets',()=>go('tickets'),'#'+t.id+' '+(t.title||'')));
-  m.append(ap(h('div','stack'),h('span','plate',(TYPE[t.type]||t.type||'Ticket')+' · #'+t.id),h('h1','vt',t.title||'(no title)')));
+  const fromRun=t.origin==='failed_run'||!!t.runId,pl=h('span','plate',(TYPE[t.type]||t.type||'Ticket')+' · #'+t.id);
+  m.append(ap(h('div','stack'),fromRun?ap(h('div','row fxhd'),pl,ap(h('span','chip'),pip('warn'),'From a failed run')):pl,h('h1','vt',t.title||'(no title)')));
   const kv=h('dl','kv'),c0=tm(t.createdAt||t.created);[['Agent',a?a.name:(t.agent||'None')],['From',t.source||'—'],['Filed',c0?hm(c0)+' · '+ago(c0):'—'],['Updated',hm(tm(t.updatedAt))]].forEach(([k,v])=>ap(kv,h('dt',null,k),h('dd',null,v)));
   const pn=ap(h('div','panel'),kv);if(t.details)pn.append(gap(ap(h('div','stack'),plate('Details'),h('p','md',t.details)),'4px'));if(t.resolution)pn.append(gap(ap(h('div','stack'),plate('Resolution'),h('p','md',t.resolution)),'4px'));
   m.append(pn);
+  if(fromRun)m.append(failedRuns(t,a));
   const seg=h('div','segc full');seg.setAttribute('role','group');seg.setAttribute('aria-label','Status');
   /* the Engineer owns needs_isaac / awaiting_approval: the control only sets Open / In progress / Done */
   [['open','Open','open'],['progress','In progress','in_progress'],['done','Done','closed']].forEach(([v,l,api])=>{const b=h('button',null,l);b.type='button';b.setAttribute('aria-pressed',st===v);
@@ -953,6 +1031,7 @@ function ticketDetail(m,TK){
     post(API.ticket(t.id),{comment:v}).then(j=>{delete S.drafts[dk];delete S.changes[t.id];if(j&&(j.ticket||j.id))Object.assign(t,j.ticket||j);else pushC(v);toast((review?'Changes requested':'Comment added')+' · #'+t.id);render();},
       e=>{add.disabled=false;failToast(review?'Not sent':'Comment not added',e);});});
   const box=gap(ap(h('div','stack'),grouphd('Comments'),cv),'10px');
+  if(t.owner||t.brief)box.append(ownerBox(t));
   if(review){
     if(S.approved[t.id])box.append(banner('info','■','Approved','Final step: approve the deploy in OpenCode.'));
     else if(asks){let busy=false;const ap_=key('Approve','lit',()=>{if(busy)return;busy=true;ap_.disabled=true;
@@ -965,6 +1044,26 @@ function ticketDetail(m,TK){
   if(waiting&&S.focusT!==t.id){S.focusT=t.id;setTimeout(()=>{const x=main.querySelector('[data-k="'+dk+'"]');if(x&&document.activeElement!==x)x.focus({preventScroll:true});});}
   if(!waiting&&S.focusT===t.id)S.focusT=null;
 }
+/* a ticket filed from a failed run: its runs (n8n attaches every repeat of the same error) */
+function failedRuns(t,a){const L=arr(t.runs),n=Math.max(+t.occurrences||0,L.length,1),last=t.lastSeen||(L[0]&&tm(L[0].at));
+  const fr=gap(h('div','stack'),'0');fr.append(ap(h('div','row sb'),grouphd('Failed runs'),h('span','num dim fxsum','Seen '+n+'×'+(last?' · last '+hm(last):''))));
+  if(!L.length&&t.runId)L.push({id:t.runId,node:t.node});
+  if(L.length)fr.append(ap(h('div','list'),...L.slice(0,10).map(r=>{const fn=a&&hasRuns(a)?()=>go('crew',{agent:a.id,crew:'agents',run:r.id}):null,d=h(fn?'button':'div','li');
+    if(fn){d.type='button';d.addEventListener('click',fn);}const at=tm(r.at);
+    ap(d,pip('warn'),h('span','t','Run '+r.id),h('span','m',at?whenLong(at):''),h('span',fn?'go':null),h('span','s',(r.node||t.node)?'Stopped at “'+(r.node||t.node)+'”':'Failed'));return d;})));
+  else fr.append(h('p','dim','No runs listed yet.'));
+  return fr;}
+/* the Engineer's triage: the cause lives outside n8n; the owner gets the brief (copied, or selected when copy is blocked) */
+function ownerBox(t){const o=str(t.owner).trim(),parts=o.split('·').map(x=>x.trim()).filter(Boolean),sess=parts.length?parts[parts.length-1]:'';
+  const who=sess?'the '+sess.replace(/^the /i,''):'the owner',p=gap(h('div','panel fxown'),'10px');
+  p.append(plate('Outside n8n'));
+  if(o){const kv=h('dl','kv');ap(kv,h('dt',null,'Owner'),h('dd',null,o));p.append(kv);}
+  p.append(h('p','dim','The Engineer can\'t change this from n8n. Paste the brief into '+who+'; the Engineer closes the ticket once a run works.'));
+  if(t.brief){const w=outWell(t.brief,4,'brief:'+t.id,'Brief for '+who);p.append(w);
+    p.append(ap(h('div','keys'),key('Copy for '+who,'',()=>copyText(t.brief).then(()=>toast('Copied · paste it in '+who),()=>{S.open['brief:'+t.id]=true;render();
+      const el=main.querySelector('.fxown .outw');if(el){const rg=document.createRange();rg.selectNodeContents(el);const sel=getSelection();sel.removeAllRanges();sel.addRange(rg);}
+      toast('Copy blocked · the brief is selected, copy it from there');}))));}
+  return p;}
 /* Now: a ticket the Engineer handed back (title, agent, the last Engineer comment, Open ticket) */
 function ticketNeed(t){const p=h('section','panel need'),a=agentOfTicket(t),lc=lastAgentC(t),since=tm(t.since||t.updatedAt);
   const tx=lc?str(lc.text).replace(/\s+/g,' ').trim():'';
@@ -1094,10 +1193,13 @@ V.inbox=function(m){
   if(now()-inboxReadAt>60000){inboxReadAt=now();post(API.read,{scope:'inbox',at:now()}).then(()=>{if(D.state&&D.state.unread){D.state.unread.inbox=0;renderNav();}},()=>{});}
   if(!IB.length){m.append(ap(h('div','empty'),h('p','h','Nothing yet.'),h('p',null,'Digests and alerts the agents send your phone land here too.')));return;}
   const by={},order=[];IB.slice().sort((a,b)=>tm(b.createdAt)-tm(a.createdAt)).forEach(n=>{const d=dayName(tm(n.createdAt));if(!by[d]){by[d]=[];order.push(d);}by[d].push(n);});
-  order.forEach(d=>{const l=h('div','list');by[d].forEach(n=>{const open=S.inbox===n.id,b=h('div','li ib');b.tabIndex=0;b.setAttribute('role','button');b.setAttribute('aria-expanded',open);
-    const tg=()=>{S.inbox=open?null:n.id;render();};b.addEventListener('click',e=>{if(e.target.closest('.lnk'))return;tg();});b.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&!e.target.closest('.lnk')){e.preventDefault();tg();}});
+  order.forEach(d=>{const l=h('div','list');by[d].forEach(n=>{const open=S.inbox===n.id,b=h('div','li ib');b.tabIndex=0;b.setAttribute('role','button');
+    // a row n8n linked ("/<add-on slug>/<route>", §15) opens that page; the others unfold
+    const to=n.link&&window.BridgeRoute?window.BridgeRoute.fromLink(n.link):null;if(to==null)b.setAttribute('aria-expanded',open);else b.classList.add('ibl');
+    const tg=()=>{if(to!=null){openRoute(to);return;}S.inbox=open?null:n.id;render();};b.addEventListener('click',e=>{if(e.target.closest('.lnk'))return;tg();});b.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&!e.target.closest('.lnk')){e.preventDefault();tg();}});
     ap(b,h('span','tm',hm(tm(n.createdAt))),h('span','t',n.title||'(no title)'),h('span','m',SRC[n.source]||n.source||''),h('span','s',str(n.message).replace(/\s+/g,' ')));
-    if(open){const f=h('div','full');f.append(h('p','md',n.message));const ks=h('div','keys');
+    if(to!=null)b.append(h('span','go'));
+    if(open&&to==null){const f=h('div','full');f.append(h('p','md',n.message));const ks=h('div','keys');
       if(/trailer|library/i.test(n.message+' '+n.title)||n.source==='library')ks.append(lnk('Open Library',()=>go('library')));
       if(n.source==='security'){const sa=AGENTS.find(a=>a.id==='svc:netaudit');if(sa)ks.append(lnk('Open '+short(sa.name),()=>go('crew',{agent:sa.id,crew:'agents'})));}
       if(ks.childNodes.length){ks.style.marginLeft='-6px';f.append(ks);}b.append(f);}
@@ -1156,7 +1258,7 @@ function render(nav){
     else if(grew&&atBot){toBottom();S.newReply=null;}
     else{if(se.scrollTop!==sy)se.scrollTop=sy;if(grew&&mk1.last!==mk0.last&&mk1.role!=='user'&&mk0.n>0)S.newReply=mk1.id;}}
   if(S.stick&&S.view==='chat'&&main.querySelector('.convo')&&!main.querySelector('.convo .skel')){S.stick=false;S.newReply=null;toBottom();requestAnimationFrame(toBottom);}
-  placeChip();convAfterRender();
+  placeChip();convAfterRender();haMirror();
   if(!lampSeen&&D.crew&&D.state){lampSeen=true;try{sessionStorage.setItem('bridge-lamp','1');}catch(e){}requestAnimationFrame(lampTest);}
 }
 function lampTest(){if(REDUCE)return;const cells=[...root.querySelectorAll('.ann')];const cols=isDesk()?4:3;let i=0;
@@ -1314,6 +1416,28 @@ function ocPoll(force){if(document.hidden||!AGENTS.some(isOC))return;
   if(!['now','crew','chat'].includes(S.view))return;
   if(D.oca)load('oca',true);Object.keys(D.ocs).forEach(id=>ocFetch(D.ocs,id,API.ocSessions(id),SPICK));}
 setInterval(()=>ocPoll(false),15000);
+
+/* ---------- Home Assistant deep links (route.js, docs/BRIDGE.md §15) ----------
+   HA loads the ingress root; the panel sub-path (/<add-on slug>/ticket/7) arrives as a properties message after we
+   subscribe. A valid route is applied; garbage is ignored. Our own route changes go back with navigate(replace), so the
+   HA URL mirrors the page. Without an HA parent (a direct dev load) nothing here runs. */
+const BR=window.BridgeRoute,inHA=window.parent&&window.parent!==window;
+let haPrefix=null,haLast=null;const haSent=[];
+function haPost(msg){try{window.parent.postMessage(msg,location.origin);}catch(e){}}
+function haMirror(){if(!haPrefix||!BR)return;const r=BR.canon(location.hash);if(r==null||r===haLast)return;
+  const path=BR.haPath(haPrefix,r);if(!path)return;haLast=r;haSent.push({r,at:Date.now()});if(haSent.length>8)haSent.shift();
+  haPost({type:'home-assistant/navigate',path,options:{replace:true}});}
+function haProps(data){const x=BR&&BR.fromProps(data);if(!x)return;const first=!haPrefix;haPrefix=x.prefix;
+  if(x.route==null){haLast=null;haMirror();return;}   // not one of our routes: the page stays, the HA URL follows it
+  const cur=BR.canon(location.hash);
+  if(x.route===cur){haLast=x.route;return;}
+  if(!first&&haSent.some(e=>e.r===x.route&&Date.now()-e.at<4000)){return;}   // an echo of a route we left already
+  haLast=x.route;openRoute(x.route,true);}
+/* open a canonical route (route.js) in the app: HA's properties replace the entry, an inbox link pushes one */
+function openRoute(r,replace){const u='#'+(r||'now');if(replace)history.replaceState(null,'',u);else if(location.hash!==u)history.pushState(null,'',u);
+  parseRoute();render(true);window.scrollTo(0,0);}
+if(inHA&&BR){window.addEventListener('message',e=>{if(e.source!==window.parent||!e.data||typeof e.data!=='object')return;if(e.data.type==='home-assistant/properties')haProps(e.data);});
+  haPost({type:'home-assistant/subscribe-properties'});}
 
 /* ---------- boot ---------- */
 parseRoute();paintScheme();

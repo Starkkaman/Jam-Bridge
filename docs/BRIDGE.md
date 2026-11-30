@@ -385,3 +385,61 @@ has no interrupt and never answers approvals. Chat lists Bridge-origin OpenCode 
 ▲ Needs your approval); opening one goes to its Crew page. Now's needs-you lists OpenCode agents waiting for approval
 after Claude prompts and tickets. Polling, only while the page is visible: agents 30 s (Now, Crew, Chat), the open
 agent's sessions 30 s, the open session 15 s.
+
+## 15. Get this fixed and deep links (0.4.0)
+
+Design: design/bridge/fix-flow (mockup, notes, screenshots), approved by Isaac as shown. Built against the n8n contract
+below (it replaces the mockup's invented one); there is no "Add this run to #N": n8n attaches repeats of the same error
+to the open ticket itself. Screenshots of the build: design/bridge/build-0.4.0.
+
+**n8n contract** (the fake in tests/bridge/fake_n8n.py matches it):
+
+| n8n endpoint | Answer |
+|---|---|
+| `GET bridge/failure?run=<executionId>` | `{dedupe_key, agent_id, error, count, firstSeen, lastSeen, resolvedAt, runs: [{id, at, node}] (newest first, at most 20), ticketId \| null, ticketStatus \| null}`. `dedupe_key` looks like `n8n:<id>\|<error with numbers as #>` and is opaque (passed on, never parsed). A run that didn't fail (or isn't among recent failures): 400 `{ok: false, error: "run N not found among recent failures"}`, read as "no failure record" (n8n's health stays green). |
+| `POST agent-hub/ticket` | Also takes `run_id` (digits only, else 400), `node`, `dedupe_key`. Answers `{ok, id, title, duplicate}`; an open ticket with the same `dedupe_key` gives `duplicate: true` and its id (no new ticket). |
+| `GET bridge/tickets` | Rows may carry `run_id`, `node`, `dedupe_key`, `occurrences`, `last_seen`, `runs` (a JSON string; a list is read too), `owner` (≤ 200), `brief` (≤ 1500), `origin` (`"failed_run"`). |
+| `POST bridge/ticket-update` | Also takes `owner`, `brief` (set by the Engineer's triage; the Bridge never sends them). |
+| `GET agent-hub/status` | Agents carry `trigger` (`schedule` \| `chat` \| `webhook` \| `plugin` \| `manual`, or null, e.g. an always-running service) and `startedBy`, always sent: n8n's label for the start ("Sundays 09:00", "Every 5 minutes", "<plugin> Booth", "Reply on a phone notification", "Always running"). |
+| `GET bridge/inbox` | Rows have `link` (null on older rows): `/<add-on slug>/<route>`, e.g. the failure ping's `/<add-on slug>/agent/n8n:<workflowId>/run/<executionId>`. Notification tags are unique per item. |
+
+**Add-on endpoints:**
+
+| Endpoint | Notes |
+|---|---|
+| `GET api/agents/{id}/runs/{runId}[?fresh=1]` | As in §13, plus `failure`: `{dedupeKey, agentId, error, count, firstSeen, lastSeen, resolvedAt, runs, ticketId, ticketStatus}` or null, for failed runs only, cached 30 s (`fresh` asks again unless the copy is < 5 s old). When n8n fails to answer for the record the run still shows, with `failureError`. |
+| `POST api/agents/{id}/runs/{runId}/fix {note?, clientId}` | `@write` (X-Bridge, admin HA user, clientId dedupe). One filing per HA user per 10 s (429 `rate_limited`, `retryAfter`). 404 `not_found` / `no_runs` / `no_run` like the run endpoint; 409 `not_failed` for a run that worked; n8n's refusals 409 `refused` with its words. Sends `{action: "create", type: "bug", title: "<agent> fails: <short error>", details (run, node, error, started, repeats, "Note from <user>: …"), agent, agent_id, run_id, node, dedupe_key (from the failure record, when there is one), source}` to `agent-hub/ticket`. Answers `{ok, ticketId, alreadyFiled (n8n's duplicate), pickupMin: 15, result}`. Audit `ticket.fix` (target the agent, summary "run <id>", never the note). The failure record is asked again on the next look. |
+
+`api/tickets` rows gain `origin, runId, node, dedupeKey, occurrences, lastSeen (ms), runs [{id, at (ms), node}], owner,
+brief` (null / empty when n8n sends none), stored in `tickets.fix_json` (migration 2). `api/inbox` items gain `link`
+(`inbox.link`, same migration).
+
+**Pages.** Failed run: the banner, n8n's error, then **Get this fixed** (the one lit key; Try again stays, unlit) and
+"Files a ticket for the Chief Engineer with this run and its error." The sheet is the guarded dialog: n8n answering, and
+no open ticket for this error (a fresh look at the failure record) light **File ticket**; it previews the title and what
+the ticket includes, with an optional note. After filing: toast "Ticket filed · #N" and the row "Ticket #N · Open / The
+Engineer looks at it within 15 min". When the record names an open ticket and the error was seen more than once:
+**Seen n× · Ticket #N** (unlit, opens the ticket) and "This run is in #N · <status> · last seen hh:mm". A done ticket
+doesn't count (the key comes back). The sentence under it says how the agent starts, from `trigger`/`startedBy`
+("Quiz Booth starts it, so there's nothing to run again from here."; schedule: "It runs on a schedule (Sundays
+09:00)."; webhook: "Another app starts it through a webhook (Reply on a phone notification), …"; trigger null: "Always
+running, so there's nothing to run again from here."); neither field keeps the 0.2.0 text. Inbox: a row whose `link`
+is one of our routes opens that page (route.js `fromLink`: everything up to and including the slug segment is dropped,
+the rest goes through the same grammar); rows without one unfold as before. The run lead and run rows say "Started by …" instead of the mode word for webhook/trigger runs. Ticket
+page: "From a failed run" chip, Failed runs (Seen n× · last hh:mm, rows open the runs), and when `owner`/`brief` exist an
+"Outside n8n" panel with the owner, the brief and **Copy for the <session>** (unlit; when copying is blocked the brief is
+shown in full and selected). Now's failure card: an unlit "Get this fixed" link (opens the run and the sheet), or
+"Ticket #N · seen n×" when an open failed-run ticket exists for the agent.
+
+**Deep links** (verified against HA frontend `src/panels/app/ha-panel-app.ts`, 2026-11-30). HA always loads the ingress
+root in the iframe. The page posts `{type: "home-assistant/subscribe-properties"}` to `window.parent` (target origin =
+its own origin) and gets `{type: "home-assistant/properties", narrow, route: {prefix, path}, safeAreaInsets}` at once and
+on every outer route change; `prefix` is `/<add-on slug>` for the app's own panel or `/app/<add-on slug>` for the generic
+one, `path` is the rest (`/ticket/7`). `bridge/app/static/route.js` validates the path strictly against the page's routes
+(`ticket/<n>`, `tickets[/new|open|needs|progress|done]`, `agent/<id>[/run/<n>]`, `oc/<oc:id>/<session|new>`,
+`session/<machine>/<id>`, `chat[/list|/<thread id>]`, `crew[/agents]`, `now`, `tasks`, `library`, `inbox`, `more`,
+`settings`); anything else is ignored. A valid route that differs from the page's replaces the hash and renders. Every
+route change in the page posts `{type: "home-assistant/navigate", path: prefix + "/" + route, options: {replace: true}}`;
+echoes of routes the page already left (≤ 4 s) are ignored, so there is no loop. Messages count only when
+`event.source === window.parent`. Without an HA parent nothing is posted. Notifications link to `/<add-on slug>/<route>`
+(DOCS.md).
