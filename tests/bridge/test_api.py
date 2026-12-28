@@ -580,7 +580,8 @@ async def test_sse_ping_visibility_and_crew_events(bridge, fake_core, fake_n8n):
         await wait_for(lambda: sse.comments >= 1, timeout=2)  # ": ping" every 20 logical s
         await fake_core.push_machine("mac", {"status": "online", "sessions": []})
         await wait_for(lambda: sse.of("crew.machine"))
-        assert sse.of("crew.machine")[-1] == {"id": "mac", "data": {"status": "online", "sessions": []}}
+        assert sse.of("crew.machine")[-1] == {"id": "mac", "data": {"status": "online", "sessions": [],
+                                                                "configured": True, "receivedAt": None}}
         await bridge.jobs.pollers["status"].tick()
         await wait_for(lambda: sse.of("n8n"))
         assert sse.of("n8n")[-1]["status"]["overall"] == "ok"

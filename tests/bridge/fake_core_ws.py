@@ -39,6 +39,15 @@ def add_transcript_controls(machines):
     return machines
 
 
+def wire(entry):
+    """One machine as the real crew_hub sends it (store.py `_view`): the snapshot is nested, not spread out."""
+    if entry is None:
+        return None
+    snap = {k: v for k, v in entry.items() if k not in ("status", "configured", "receivedAt")}
+    return {"status": entry.get("status", "unknown"), "snapshot": copy.deepcopy(snap) or None,
+            "receivedAt": entry.get("receivedAt"), "configured": entry.get("configured", True)}
+
+
 class FakeCore:
     def __init__(self, token="test-token", scale=1.0):
         self.token = token
@@ -75,7 +84,10 @@ class FakeCore:
             self.machines[machine_id] = data
         for ws, sub in list(self._subs.items()):
             await ws.send_json({"id": sub, "type": "event", "event": {"type": "machine", "id": machine_id,
-                                                                      "data": data}})
+                                                                      "data": wire(data)}})
+
+    def wire_machines(self):
+        return {mid: wire(m) for mid, m in self.machines.items()}
 
     def commands(self):
         return [f for f in self.frames if f.get("type") == "crew_hub/command"]
@@ -148,10 +160,10 @@ class FakeCore:
             self._subs[ws] = mid
             await ws.send_json({"id": mid, "type": "result", "success": True, "result": None})
             await ws.send_json({"id": mid, "type": "event",
-                                "event": {"type": "full", "machines": copy.deepcopy(self.machines)}})
+                                "event": {"type": "full", "machines": self.wire_machines()}})
         elif t == "crew_hub/get":
             await ws.send_json({"id": mid, "type": "result", "success": True,
-                                "result": {"machines": copy.deepcopy(self.machines)}})
+                                "result": {"machines": self.wire_machines()}})
         elif t == "crew_hub/command":
             if self.command_delay:
                 await asyncio.sleep(self.command_delay * self.scale)

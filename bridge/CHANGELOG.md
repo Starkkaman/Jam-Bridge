@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- **Claude sessions show up.** Crew, Now and Chat listed no Claude machines: The Bridge read Home Assistant's machine
+  data in the wrong shape.
+
 ## 0.4.0
 
 - **Get this fixed.** A failed run has a **Get this fixed** key: a guarded sheet checks that n8n answers and that no

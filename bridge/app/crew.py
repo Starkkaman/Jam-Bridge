@@ -49,6 +49,16 @@ def check_frame(frame):
     return frame
 
 
+def flatten(entry):
+    """crew_hub sends {status, snapshot: {machine, sessions}, receivedAt, configured} (store.py `_view`); The Bridge
+    works with the snapshot's fields beside status, as the Lovelace card does. None for anything that isn't a machine."""
+    if not isinstance(entry, dict):
+        return None
+    snap = entry.get("snapshot")
+    return {**(snap if isinstance(snap, dict) else {}), "status": entry.get("status") or "unknown",
+            "configured": entry.get("configured") is not False, "receivedAt": entry.get("receivedAt")}
+
+
 class Crew:
     def __init__(self, url, clock, token_env="SUPERVISOR_TOKEN"):
         self.url = url
@@ -179,18 +189,20 @@ class Crew:
         elif t == "event" and mid == self._sub_id:
             ev = msg.get("event") or {}
             if ev.get("type") == "full" and isinstance(ev.get("machines"), dict):
-                if not self.machines or len(ev["machines"]) != len(self.machines):
-                    LOG.info("crew_hub: %d machines", len(ev["machines"]))
-                self.machines = ev["machines"]
+                machines = {k: v for k, v in ((k, flatten(v)) for k, v in ev["machines"].items()) if v is not None}
+                if not self.machines or len(machines) != len(self.machines):
+                    LOG.info("crew_hub: %d machines", len(machines))
+                self.machines = machines
                 if self.on_full:
                     self.on_full(self.machines)
             elif ev.get("type") == "machine" and isinstance(ev.get("id"), str):
-                if ev.get("data") is None:
+                data = flatten(ev.get("data"))
+                if data is None:
                     self.machines.pop(ev["id"], None)
                 else:
-                    self.machines[ev["id"]] = ev["data"]
+                    self.machines[ev["id"]] = data
                 if self.on_machine:
-                    self.on_machine(ev["id"], ev.get("data"))
+                    self.on_machine(ev["id"], data)
 
     def _set_connected(self, value):
         if value == self.connected:
