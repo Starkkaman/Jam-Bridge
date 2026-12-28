@@ -1,7 +1,7 @@
 ---
 name: crew-careful
-description: "Crew-flow careful worker (Opus, high effort). Clear approach, delicate execution: multi-file refactors, fixes that must preserve invariants, many edge cases, concurrency. Spawned only by the /crew-flow orchestrator."
-model: opus
+description: "Crew-flow careful worker (Opus 5.6, high effort). Clear approach, delicate execution: multi-file refactors, fixes that must preserve invariants, many edge cases, concurrency. Spawned only by the /crew-flow orchestrator."
+model: claude-opus-5-6
 effort: high
 omitClaudeMd: true
 autoCompactWindow: 250000

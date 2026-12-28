@@ -5,6 +5,7 @@ import time
 import unittest
 
 import _util  # noqa: F401
+from crewhub.config import Config
 from crewhub.redact import redact
 from crewhub.state import (AGENT_IDLE_MS, FINISHED_TTL_MS, MAX_FINISHED, Model, cap_snapshot, display_name,
                            is_derived_name, read_transcript_usage, validate_plan)
@@ -210,6 +211,9 @@ class FoldRulesTest(unittest.TestCase):
             s = self.ev(m, "UserPromptSubmit", time.time(), tp=tp)
             m.enrich()
             self.assertEqual((s["model"], s["ctx"]), ("claude-opus-5-5", {"used": 1102, "max": 1000000}))
+            for ctx_max in (Model().ctx_max, Config({}, {}).ctx_max):
+                self.assertEqual([ctx_max(x) for x in ("claude-sonnet-5-6", "claude-sonnet-4-5", "claude-haiku-5-5", None)],
+                                 [1000000, 200000, 200000, 200000])
 
     def test_cap_snapshot(self):
         m = Model()

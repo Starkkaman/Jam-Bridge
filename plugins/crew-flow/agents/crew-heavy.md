@@ -1,7 +1,7 @@
 ---
 name: crew-heavy
-description: "Crew-flow heavy worker (Opus, xhigh effort). Insight work: unfamiliar or messy code, unclear root cause, non-obvious architecture; returns a fix or a precise brief. Never for verification. Spawned only by the /crew-flow orchestrator."
-model: opus
+description: "Crew-flow heavy worker (Opus 5.6, xhigh effort). Insight work: unfamiliar or messy code, unclear root cause, non-obvious architecture; returns a fix or a precise brief. Never for verification. Spawned only by the /crew-flow orchestrator."
+model: claude-opus-5-6
 effort: xhigh
 omitClaudeMd: true
 autoCompactWindow: 250000

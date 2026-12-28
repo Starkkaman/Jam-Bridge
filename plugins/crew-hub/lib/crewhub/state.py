@@ -653,7 +653,8 @@ class Model(object):
     def __init__(self, ctx_max=None):
         self.sessions = {}
         self._token_budget = TOKEN_PASS_BUDGET
-        self.ctx_max = ctx_max or (lambda model: 1000000 if model and ("opus" in model or "fable" in model) else 200000)
+        self.ctx_max = ctx_max or (lambda model: 1000000 if model and any(
+            k in model for k in ("opus", "fable", "sonnet-5")) else 200000)
         self.changed = True
         self._bad_plans = {}  # sid -> signature of a plan file that didn't parse (not re-read until it changes)
 

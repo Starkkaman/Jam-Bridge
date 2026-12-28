@@ -1,7 +1,7 @@
 ---
 name: crew-light
-description: "Crew-flow light worker (Opus, low effort). Mechanical edits, renames, boilerplate, config, small isolated fixes, running builds/tests and reporting. Spawned only by the /crew-flow orchestrator."
-model: opus
+description: "Crew-flow light worker (Sonnet 5.6, low effort). Mechanical edits, renames, boilerplate, config, small isolated fixes, running builds/tests and reporting. Spawned only by the /crew-flow orchestrator."
+model: claude-sonnet-5-6
 effort: low
 omitClaudeMd: true
 autoCompactWindow: 250000

@@ -219,7 +219,7 @@ class Config(object):
         for key in sorted(self.context_max, key=len, reverse=True):
             if key and key in m:
                 return self.context_max[key]
-        if "opus" in m or "fable" in m:
+        if "opus" in m or "fable" in m or "sonnet-5" in m:
             return 1000000
         return 200000
 

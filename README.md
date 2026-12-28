@@ -182,7 +182,7 @@ to Home Assistant over HTTPS instead, through the same public address you use fo
   `agent_transcript_path`, kept local like the session transcript path). Transcripts are read incrementally from a
   remembered offset, at most 4 MB per file and 16 MB per 3 s pass, so a first look at a large history takes a few passes.
 
-## Crew Flow (plugin crew-flow 0.1.0)
+## Crew Flow (plugin crew-flow 0.2.0)
 
 An orchestrator skill in the same marketplace, successor to savvy-flow: the session plans, owns design, delegates to
 tiered workers and reviews their diffs. Rules come from `docs/research/orchestration-efficiency.md`.
@@ -191,9 +191,10 @@ tiered workers and reviews their diffs. Rules come from `docs/research/orchestra
   one-off try, `claude --plugin-dir plugins/crew-flow`). The Bridge (`crew-hub@jamboard`) must be installed on the same
   machine for the dashboard part.
 - **Use**: `/crew-flow <task>`, best with the session at high effort (`claude --effort high`, set at the start).
-  Workers: `crew-heavy` (Opus xhigh, insight), `crew-careful` (high, thoroughness), `crew-medium` (medium, standard
-  work), `crew-light` (low, mechanical). No Fable tier. Workers start lean: no CLAUDE.md (`omitClaudeMd`), an
-  explicit tool list (Bash, Read, Edit, Write, ToolSearch, Monitor, TaskStop; no Skill, no MCP), auto-compact at 250K,
+  Workers: `crew-heavy` (Opus 5.6 xhigh, insight), `crew-careful` (Opus 5.6 high, thoroughness), `crew-medium`
+  (Sonnet 5.6 medium, standard work), `crew-light` (Sonnet 5.6 low, mechanical). No Fable tier. Tasks start at medium
+  and move up for a named risk. `crew-review` (Opus 5.6 high, read-only) independently reviews heavy, careful and
+  risky diffs. Workers start lean: no CLAUDE.md (`omitClaudeMd`), an explicit tool list (Bash, Read, Edit, Write, ToolSearch, Monitor, TaskStop; no Skill, no MCP), auto-compact at 250K,
   and a short set of ground rules in place of CLAUDE.md, so every brief carries the project rules that matter.
   To give a tier an MCP server, add `mcp__<server>` to its `tools:` line.
 - **On the Crew dashboard**: no plan file and no extra tokens. The orchestrator creates one built-in task per step

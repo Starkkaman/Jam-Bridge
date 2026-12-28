@@ -1,6 +1,6 @@
 ---
 name: crew-flow
-description: Orchestrated delivery flow. The session model plans, owns design, delegates to lean tiered workers (crew-heavy / crew-careful / crew-medium / crew-light) and adversarially reviews their diffs. Progress reaches The Bridge dashboard through the built-in task list. Invoke with /crew-flow <task>.
+description: Orchestrated delivery flow. The session model plans, owns design, delegates to lean tiered workers (crew-heavy / crew-careful / crew-medium / crew-light) and adversarially reviews their diffs, with an independent reviewer (crew-review) for risky ones. Progress reaches The Bridge dashboard through the built-in task list. Invoke with /crew-flow <task>.
 disable-model-invocation: true
 argument-hint: <task>
 ---
@@ -16,8 +16,8 @@ Task from the user: $ARGUMENTS
 
 - Best at **high effort** for the orchestrator. If the session runs lower, say once that `--effort high` at session
   start is recommended (changing effort mid-session invalidates the cache), then carry on.
-- Workers: `crew-heavy`, `crew-careful`, `crew-medium`, `crew-light` (listed as `crew-flow:crew-heavy` etc.). If the
-  Agent tool doesn't list them, stop and tell the user. Never launch untiered `general-purpose` workers.
+- Workers: `crew-heavy`, `crew-careful`, `crew-medium`, `crew-light`, plus the read-only reviewer `crew-review`
+  (listed as `crew-flow:crew-heavy` etc.). If the Agent tool doesn't list them, stop and tell the user. Never launch untiered `general-purpose` workers.
 - Workers run without CLAUDE.md, the Skill tool and MCP tools. Every brief carries the project rules that bite.
 
 ## 1. Understand and plan
@@ -42,15 +42,19 @@ Task from the user: $ARGUMENTS
 
 ## 3. Tiers (pick by the kind of difficulty)
 
-| Tier | Agent | Effort | Use for |
-|---|---|---|---|
-| Heavy | crew-heavy | xhigh | Insight: unfamiliar/messy code, unclear root cause, non-obvious architecture. Returns a fix or a precise brief; ≤ 100 requests |
-| Careful | crew-careful | high | Thoroughness: clear approach, delicate execution. Multi-file refactors, invariants, many edge cases, concurrency |
-| Medium | crew-medium | medium | Standard features, fixes with a known cause, a few files with clear requirements; scripted verification |
-| Light | crew-light | low | Mechanical: edits, renames, boilerplate, config, running builds/tests and reporting |
+| Tier | Agent | Model | Effort | Use for |
+|---|---|---|---|---|
+| Heavy | crew-heavy | Opus 5.6 | xhigh | Insight: unfamiliar/messy code, unclear root cause, non-obvious architecture. Returns a fix or a precise brief; ≤ 100 requests |
+| Careful | crew-careful | Opus 5.6 | high | Thoroughness: clear approach, delicate execution. Multi-file refactors, invariants, many edge cases, concurrency |
+| Medium | crew-medium | Sonnet 5.6 | medium | Standard features, fixes with a known cause, a few files with clear requirements; scripted verification |
+| Light | crew-light | Sonnet 5.6 | low | Mechanical: edits, renames, boilerplate, config, running builds/tests and reporting |
 
-- Between two tiers, take the higher. Insight → Heavy; thoroughness → Careful; both → two tasks (Heavy investigates
-  and writes the brief, Careful implements).
+- **Start at Medium**; go up only for a reason you can name: unclear cause or design → Heavy; an invariant, concurrency,
+  data loss, security or a live system at stake → Careful; both → two tasks (Heavy investigates and writes the brief,
+  Careful implements). Go down to Light when the brief already says exactly what to do, and for inventories, builds,
+  measurements and test runs.
+- Unsure between two tiers: take the lower if a mistake would show up in a test or the diff, else the higher.
+- A task that fails review for a **reasoning** mistake goes one tier up with a fresh worker, not back to the same tier.
 - **Never Heavy for verification** ("run it and check" is Medium with a script, or Light). There is no Fable tier.
 
 ## 4. Track (zero extra tokens: The Bridge reads these calls)
@@ -91,21 +95,27 @@ Report (<=200 words): result / files / verification / risks. Longer details -> <
 - Worker caps: ~80 requests or ~200K context. A worker that hits them stops and reports; continue with a **fresh**
   worker whose brief includes its summary and the diff range so far.
 
-## 6. Adversarial review (orchestrator only)
+## 6. Adversarial review (you decide; crew-review advises)
 
 A report is a claim, not a fact. For each handback:
 1. `git diff --stat <base>` then `git diff <base> -- <owned paths>` (or `git status` + diff for new files); read only
    the hunks whose context is unclear, by range. No whole-file dumps.
 2. Check against the brief: scope creep, missing parts, silent assumptions, design deviations, edge cases, error
    paths, broken invariants, regressions next door, filemap.md updated when files moved or appeared.
-3. Re-run the cheapest decisive verification yourself (one test, one build, one script). For UI, one or two
+3. **Independent review**: launch `crew-review` on every Heavy or Careful diff, and on any diff touching security,
+   data, concurrency or a live system. Skip it for investigations without a diff, docs, and Medium/Light work that
+   tests cover. Description `<Project>: Review <title> #<taskId>`. Give it the original brief, the repo path, the diff
+   base and owned paths, and the test command; leave out the worker's report and your own opinion. Then your step 1
+   can stay at `--stat` plus the hunks it flags. Judge its findings yourself: return only the ones you agree with.
+   One review per task; re-review only if the fix was itself large.
+4. Re-run the cheapest decisive verification yourself (one test, one build, one script). For UI, one or two
    downscaled screenshots, not the series.
-4. Outcome:
+5. Outcome:
    - **Accept** → TaskUpdate `completed`.
    - **Return** with a numbered defect list (not a re-explanation). Within ~5 min of the handback, SendMessage to the
      same worker (cache still warm); later, or for a large return, a fresh worker with the defect list + diff range.
    - **Escalate**: fix it yourself only for design fixes or one-liners where a round trip costs more.
-5. At most **two return rounds** per task; then re-plan or ask the user.
+6. At most **two return rounds** per task; then re-plan or ask the user.
 
 ## 7. Context hygiene (orchestrator)
 

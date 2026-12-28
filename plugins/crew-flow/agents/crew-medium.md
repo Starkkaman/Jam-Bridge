@@ -1,7 +1,7 @@
 ---
 name: crew-medium
-description: "Crew-flow medium worker (Opus, medium effort). Standard feature work, fixes with a known cause, a few files with clear requirements, scripted verification. Spawned only by the /crew-flow orchestrator."
-model: opus
+description: "Crew-flow medium worker (Sonnet 5.6, medium effort). Standard feature work, fixes with a known cause, a few files with clear requirements, scripted verification. Spawned only by the /crew-flow orchestrator."
+model: claude-sonnet-5-6
 effort: medium
 omitClaudeMd: true
 autoCompactWindow: 250000
