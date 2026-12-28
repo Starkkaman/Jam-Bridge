@@ -163,12 +163,54 @@ const S={view:'now',crew:'claude',agent:null,run:null,chat:null,ticket:null,newT
 /* ---------- scheme: Settings Follow HA / Night / Day, per HA user on the server ---------- */
 const TH_IN={follow_ha:'ha',auto:'ha',ha:'ha',dark:'night',night:'night',light:'day',day:'day'},TH_OUT={ha:'follow_ha',night:'night',day:'day'};
 function applySettings(){const st=D.state&&D.state.settings;const t=st&&(st.theme||st.mode);if(t&&TH_IN[t])S.theme=TH_IN[t];}
-/* Follow HA: the ingress page runs in an iframe on HA's own origin, so the parent's <home-assistant> element is readable;
-   hass.themes.darkMode is what HA applies. Opened on its own (or blocked), it follows the device instead. */
-function haDark(){try{if(window.parent&&window.parent!==window){const el=window.parent.document.querySelector('home-assistant');const t=el&&el.hass&&el.hass.themes;if(t&&typeof t.darkMode==='boolean')return t.darkMode;}}catch(e){}return null;}
-let haSource='device';
-function scheme(){if(S.theme==='night'||S.theme==='day')return S.theme;const d=haDark();haSource=d==null?'device':'ha';if(d!=null)return d?'night':'day';return matchMedia('(prefers-color-scheme: light)').matches?'day':'night';}
-function paintScheme(){const s=scheme();if(root.dataset.scheme!==s){root.dataset.scheme=s;document.documentElement.style.background=s==='day'?'#e9e3d5':'#0b0e0d';return true;}return false;}
+/* Follow HA: the ingress page runs in an iframe on HA's own origin, so the parent's <home-assistant> element is readable.
+   Its theme variables give the colours, font and corner radius; Day or Night is whatever its background is (a light theme
+   stays light on a dark device). Opened on its own (or blocked), the page follows the device in the built-in look. */
+function haEl(){try{if(window.parent&&window.parent!==window)return window.parent.document.querySelector('home-assistant');}catch(e){}return null;}
+const inkCtx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+function rgb(c){if(!c||!CSS.supports('color',c))return null;inkCtx.clearRect(0,0,1,1);inkCtx.fillStyle=c;inkCtx.fillRect(0,0,1,1);const d=inkCtx.getImageData(0,0,1,1).data;return d[3]<8?null:[d[0],d[1],d[2]];}
+const hex=c=>'#'+c.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
+const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+const lum=c=>{const l=c.map(v=>{v/=255;return v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4);});return .2126*l[0]+.7152*l[1]+.0722*l[2];};
+const ratio=(a,b)=>{const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);};
+/* A theme colour used as text: pulled towards the text colour until it reads on both surfaces. */
+function legible(c,ink,surfaces,min){for(let t=0;t<=1;t+=.05){const m=mix(c,ink,t);if(surfaces.every(s=>ratio(m,s)>=min))return m;}return ink;}
+function inkOn(fill,prefer){if(prefer&&ratio(prefer,fill)>=4.5)return prefer;const w=[255,255,255],k=[0,0,0];return ratio(w,fill)>=ratio(k,fill)?w:k;}
+function haTheme(){
+  const el=haEl();if(!el)return null;
+  let cs;try{cs=window.parent.getComputedStyle(el);}catch(e){return null;}
+  const raw=n=>cs.getPropertyValue(n).trim(),col=(...n)=>{for(const k of n){const c=rgb(raw(k));if(c)return c;}return null;};
+  const g=col('--primary-background-color'),tx=col('--primary-text-color');if(!g||!tx)return null;
+  const pn=col('--card-background-color','--ha-card-background')||g,on=[g,pn];
+  const say=(min,...n)=>legible(col(...n)||tx,tx,on,min);
+  const dm=say(4.5,'--secondary-text-color'),act=col('--primary-color')||tx,warn=say(4.5,'--error-color'),caut=say(4.5,'--warning-color'),well=mix(pn,tx,.05);
+  const vars={'--g':g,'--pn':pn,'--hdr':g,'--tx':tx,'--dm':dm,'--ln':col('--divider-color')||mix(pn,tx,.15),
+    '--well':well,'--wtx':tx,'--unlit':well,'--act':act,'--onact':inkOn(act,col('--text-primary-color')),
+    '--sel':legible(act,tx,on,3),'--focus':tx,'--busy':tx,'--dat':caut,'--caut':caut,'--warn':warn,'--onlamp':inkOn(warn),
+    '--go':say(3,'--success-color')};
+  for(const k in vars)vars[k]=hex(vars[k]);
+  const font=raw('--ha-font-family-body')||raw('--paper-font-body1_-_font-family');
+  if(font)vars['--f-body']=vars['--f-plate']=vars['--f-data']=font+',system-ui,sans-serif';
+  const code=raw('--ha-font-family-code')||raw('--code-font-family');
+  vars['--f-code']=(code?code+',':'')+'"IBM Plex Mono",ui-monospace,monospace';
+  const r=raw('--ha-card-border-radius'),px=r.endsWith('px')?Math.min(Math.max(parseFloat(r),0),18):12;
+  vars['--r']=px+'px';vars['--r2']=Math.min(px,8)+'px';
+  return {scheme:lum(g)>.18?'day':'night',vars};
+}
+let haSource='device',painted='',haVars=[];
+function look(){
+  if(S.theme==='night'||S.theme==='day')return {scheme:S.theme};
+  const t=haTheme();if(t){haSource='ha';return t;}
+  haSource='device';return {scheme:matchMedia('(prefers-color-scheme: light)').matches?'day':'night'};
+}
+const scheme=()=>look().scheme;
+function paintScheme(){
+  const l=look(),sig=JSON.stringify(l);if(sig===painted)return false;painted=sig;
+  haVars.forEach(k=>root.style.removeProperty(k));haVars=Object.keys(l.vars||{});haVars.forEach(k=>root.style.setProperty(k,l.vars[k]));
+  root.dataset.scheme=l.scheme;if(l.vars)root.dataset.look='ha';else delete root.dataset.look;
+  document.documentElement.style.background=l.vars?l.vars['--g']:l.scheme==='day'?'#e9e3d5':'#0b0e0d';
+  return true;
+}
 matchMedia('(prefers-color-scheme: light)').addEventListener('change',()=>{if(paintScheme())render();});
 setInterval(()=>{if(S.theme==='ha'&&paintScheme()&&S.view==='settings')render();},2000);
 

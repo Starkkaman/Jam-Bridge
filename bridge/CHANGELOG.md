@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- **Follow Home Assistant now matches it.** The colours, font and rounded corners come from the Home Assistant theme
+  you're looking at, and change with it. A light theme stays light on a dark device. Night and Day keep the old look.
+
 ## 0.4.1
 
 - **Claude sessions show up.** Crew, Now and Chat listed no Claude machines: The Bridge read Home Assistant's machine

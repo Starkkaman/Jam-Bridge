@@ -16,7 +16,7 @@ from .db import RETRYABLE, THEMES, TICKET_STATUSES, USER_TEXT_MAX
 from .n8n import N8nError
 from . import opencode as oc_mod
 
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.5.0"
 
 APPROVE_COMMENT = "Approved"
 LIMITS = {"title": 120, "details": 4000, "comment": 4000, "resolution": 2000}

@@ -254,10 +254,11 @@ https://github.com/Starkkaman/Jam-Bridge to the app store.
    crew-hook keeps its schedule fields (no prompt text), crew-hubd publishes `session.crons[{id, schedule, nextRunAt}]`, and the
    Bridge alerts when a machine is offline past a cron's nextRunAt. Field shape to verify on the current CLI before building.
 3. Theme setting: Follow HA (default) / Night / Day, stored per HA user in the add-on's settings table.
-   How Follow HA works (frontend, 2026-11-18): ingress serves the page in an iframe on HA's own origin, so the page reads
-   `parent.document.querySelector('home-assistant').hass.themes.darkMode` (in a try/catch, re-read every 2 s) and uses
-   `prefers-color-scheme` only when that throws or is missing. Verified against a same-origin fake HA parent (HA light → Day,
-   HA dark → Night, while the device preferred dark); to confirm once on the real HA. Settings says which source is in use.
+   How Follow HA works (frontend, 0.5.0): ingress serves the page in an iframe on HA's own origin, so the page reads the
+   theme variables of `parent.document.querySelector('home-assistant')` (in a try/catch, re-read every 2 s): colours,
+   body and code font, card radius. Day or Night follows the theme's background, not HA's dark-mode flag, and colours
+   used as text are pulled towards the text colour until they're readable. If the parent can't be read, the built-in look
+   follows `prefers-color-scheme`. Jost is bundled (OFL) because the frame can't use fonts loaded by the parent.
 4. Chat history kept 90 days (nightly prune of messages older than 90 days; threads with no messages left are removed).
 
 **Agent output + direct chat (n8n side live 2026-11-18; Isaac: "see the output of each agent when selected, and interact

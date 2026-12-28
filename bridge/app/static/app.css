@@ -29,6 +29,10 @@
 }
 @container bridge (max-width:699px){.mc{--key-h:44px}}
 @media (pointer:coarse){.mc{--key-h:44px}}
+/* Follow HA: app.js sets the colour, font and radius variables from the Home Assistant theme; these are the shape changes. */
+@font-face{font-family:"Jost";font-weight:100 900;font-style:normal;font-display:swap;src:url(fonts/jost-var-latin.woff2) format("woff2")}
+.mc[data-look=ha]{--grid:transparent;font-variant-numeric:tabular-nums}
+.mc[data-look=ha] :is(pre,code){font-family:var(--f-code)}
 /* ===================================== end of tokens ===================================== */
 
 html,body{margin:0;padding:0}
@@ -506,3 +510,6 @@ a.key{text-decoration:none;display:inline-flex;align-items:center}
 .fxown{border-color:color-mix(in srgb,var(--caut) 55%,var(--ln))}
 @container bridge (min-width:960px){.fixrow .keys{flex-wrap:wrap}}
 .ib.ibl .go{grid-column:3;grid-row:2;justify-self:end;align-self:center}
+
+/* Follow HA: softer keys, to match HA's rounded cards (last, so it wins over the kit's radii) */
+.mc[data-look=ha] :is(.key,.segc,.ann,.tk){border-radius:min(calc(var(--r) * .75),12px)}
